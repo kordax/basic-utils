@@ -1,5 +1,3 @@
-//go:build integration_test
-
 /*
  * @kordax
  * Copyright (c) 2023.
