@@ -25,6 +25,7 @@ func TestBroadcastWatcher(t *testing.T) {
 
 	var wg1 sync.WaitGroup
 	var wg2 sync.WaitGroup
+	var m sync.Mutex
 
 	expectedResults := uarray.Range(0, 10)
 	expectedCount := len(expectedResults)
@@ -34,6 +35,8 @@ func TestBroadcastWatcher(t *testing.T) {
 	wg1.Add(expectedCount)
 	watcher.Register(func(ctx context.Context, msg *int) {
 		defer wg1.Done()
+		m.Lock()
+		defer m.Unlock()
 		received1 = append(received1, *msg)
 	})
 
@@ -42,6 +45,8 @@ func TestBroadcastWatcher(t *testing.T) {
 	wg2.Add(expectedCount)
 	watcher.Register(func(ctx context.Context, msg *int) {
 		defer wg2.Done()
+		m.Lock()
+		defer m.Unlock()
 		received2 = append(received2, *msg)
 	})
 
