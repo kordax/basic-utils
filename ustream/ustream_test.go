@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/ustream"
+	"github.com/kordax/basic-utils/ustream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

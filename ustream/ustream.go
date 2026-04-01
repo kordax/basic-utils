@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/uarray"
+	"github.com/kordax/basic-utils/uarray"
 )
 
 type parallelTask[T any] struct {
