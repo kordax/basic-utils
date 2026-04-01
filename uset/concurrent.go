@@ -8,8 +8,8 @@ package uset
 import (
 	"sync"
 
-	"github.com/dgryski/go-farm"
 	"github.com/kordax/basic-utils/v2/usrlz"
+	"github.com/dgryski/go-farm"
 )
 
 type concurrentShard[T comparable] struct {

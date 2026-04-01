@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dgryski/go-farm"
 	"github.com/kordax/basic-utils/v2/uarray"
 	"github.com/kordax/basic-utils/v2/uconst"
 	"github.com/kordax/basic-utils/v2/umap"
 	"github.com/kordax/basic-utils/v2/uopt"
+	"github.com/dgryski/go-farm"
 )
 
 type container[K CompositeKey, T uconst.Comparable] struct {
