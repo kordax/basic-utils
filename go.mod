@@ -1,4 +1,4 @@
-module github.com/kordax/basic-utils
+module github.com/kordax/basic-utils/v2
 
 go 1.25
 

@@ -8,7 +8,7 @@ package uset
 import (
 	"sync"
 
-	"github.com/kordax/basic-utils/usrlz"
+	"github.com/kordax/basic-utils/v2/usrlz"
 	"github.com/dgryski/go-farm"
 )
 

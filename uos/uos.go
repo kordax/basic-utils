@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kordax/basic-utils/uarray"
-	basicutils "github.com/kordax/basic-utils/uconst"
-	"github.com/kordax/basic-utils/umath"
+	"github.com/kordax/basic-utils/v2/uarray"
+	basicutils "github.com/kordax/basic-utils/v2/uconst"
+	"github.com/kordax/basic-utils/v2/umath"
 )
 
 // GetCPUs calculates and returns the number of CPU cores available to the application.

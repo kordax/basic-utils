@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kordax/basic-utils/uarray"
-	"github.com/kordax/basic-utils/ucast"
-	"github.com/kordax/basic-utils/umath"
+	"github.com/kordax/basic-utils/v2/uarray"
+	"github.com/kordax/basic-utils/v2/ucast"
+	"github.com/kordax/basic-utils/v2/umath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
