@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kordax/basic-utils/uarray"
-	"github.com/kordax/basic-utils/uconst"
+	"github.com/kordax/basic-utils/v2/uarray"
+	"github.com/kordax/basic-utils/v2/uconst"
 	"github.com/dgryski/go-farm"
 )
 

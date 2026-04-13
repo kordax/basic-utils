@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kordax/basic-utils/uarray"
-	"github.com/kordax/basic-utils/uevent"
+	"github.com/kordax/basic-utils/v2/uarray"
+	"github.com/kordax/basic-utils/v2/uevent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

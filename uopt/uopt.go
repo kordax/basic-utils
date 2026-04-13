@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"time"
 
-	basicutils "github.com/kordax/basic-utils/uconst"
-	"github.com/kordax/basic-utils/uref"
+	basicutils "github.com/kordax/basic-utils/v2/uconst"
+	"github.com/kordax/basic-utils/v2/uref"
 )
 
 // Opt represents a generic container for optional values.
