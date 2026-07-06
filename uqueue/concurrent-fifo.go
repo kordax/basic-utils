@@ -11,7 +11,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/kordax/basic-utils/v2/uopt"
+	"github.com/kordax/basic-utils/v3/uopt"
 )
 
 type node[T any] struct {

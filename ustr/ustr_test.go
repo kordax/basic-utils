@@ -8,7 +8,7 @@ package ustr_test
 import (
 	"testing"
 
-	"github.com/kordax/basic-utils/v2/ustr"
+	"github.com/kordax/basic-utils/v3/ustr"
 	"github.com/stretchr/testify/require"
 )
 

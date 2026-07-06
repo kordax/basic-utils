@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/kordax/basic-utils/v2/ucast"
-	"github.com/kordax/basic-utils/v2/uconst"
+	"github.com/kordax/basic-utils/v3/ucast"
+	"github.com/kordax/basic-utils/v3/uconst"
 	"golang.org/x/exp/maps"
 )
 

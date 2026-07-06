@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/ucache"
-	"github.com/kordax/basic-utils/v2/uopt"
+	"github.com/kordax/basic-utils/v3/ucache"
+	"github.com/kordax/basic-utils/v3/uopt"
 )
 
 func BenchmarkManagedCacheForceCleanupFreshKeys(b *testing.B) {

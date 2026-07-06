@@ -8,7 +8,7 @@ package uctx
 import (
 	"sync"
 
-	"github.com/kordax/basic-utils/v2/uonce"
+	"github.com/kordax/basic-utils/v3/uonce"
 )
 
 var getGlobalContext = uonce.Once(func() *UContext {

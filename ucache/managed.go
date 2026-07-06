@@ -4,8 +4,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/uconst"
-	"github.com/kordax/basic-utils/v2/uopt"
+	"github.com/kordax/basic-utils/v3/uconst"
+	"github.com/kordax/basic-utils/v3/uopt"
 )
 
 // ManagedCache provides a wrapper around a Cache implementation to manage

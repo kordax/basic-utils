@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/kordax/basic-utils/v2/upair"
+	"github.com/kordax/basic-utils/v3/upair"
 )
 
 // AsyncTask represents an asynchronous task that can be executed in the background.

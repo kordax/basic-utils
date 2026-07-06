@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/uopt"
+	"github.com/kordax/basic-utils/v3/uopt"
 )
 
 // FIFOQueueImpl represents a generic implementation of a First-In-First-Out (FIFO) data structure.

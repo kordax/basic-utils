@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kordax/basic-utils/v2/uarray"
-	"github.com/kordax/basic-utils/v2/ustream"
+	"github.com/kordax/basic-utils/v3/uarray"
+	"github.com/kordax/basic-utils/v3/ustream"
 )
 
 func BenchmarkTerminalStream_ParallelExecute(b *testing.B) {

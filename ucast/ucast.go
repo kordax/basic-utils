@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/kordax/basic-utils/v2/uconst"
+	"github.com/kordax/basic-utils/v3/uconst"
 )
 
 // String converts the input string to a value of type R.
