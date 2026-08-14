@@ -2,7 +2,7 @@ module github.com/kordax/basic-utils-benchmarks/ristretto
 
 go 1.26
 
-toolchain go1.26.4
+toolchain go1.26.6
 
 require (
 	github.com/kordax/basic-utils/v3 v3.0.0
