@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uevent"
+	"github.com/kordax/basic-utils/v4/uevent"
 )
 
 func BenchmarkParallelWatcherDispatch(b *testing.B) {

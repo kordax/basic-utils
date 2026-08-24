@@ -10,7 +10,7 @@ import (
 	"math"
 	"sort"
 
-	basicutils "github.com/kordax/basic-utils/v3/uconst"
+	basicutils "github.com/kordax/basic-utils/v4/uconst"
 )
 
 // ClosestMatch finds the closest match in a slice. This implementation doesn't use Round.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/kordax/basic-utils/v3/usrlz"
+	"github.com/kordax/basic-utils/v4/usrlz"
 	"github.com/stretchr/testify/assert"
 )
 

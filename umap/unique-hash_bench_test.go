@@ -3,7 +3,7 @@ package umap_test
 import (
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/umap"
+	"github.com/kordax/basic-utils/v4/umap"
 )
 
 func BenchmarkUniqueHashMultiMap_Set(b *testing.B) {

@@ -5,7 +5,7 @@
 
 package upair
 
-import "github.com/kordax/basic-utils/v3/uconst"
+import "github.com/kordax/basic-utils/v4/uconst"
 
 // Pair stores two related values.
 type Pair[L, R any] struct {

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/ucast"
+	"github.com/kordax/basic-utils/v4/ucast"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

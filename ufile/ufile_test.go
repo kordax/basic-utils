@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/ufile"
+	"github.com/kordax/basic-utils/v4/ufile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

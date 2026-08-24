@@ -5,7 +5,7 @@
 
 package uset
 
-import "github.com/kordax/basic-utils/v3/uconst"
+import "github.com/kordax/basic-utils/v4/uconst"
 
 // OrderedHashSet is a set implementation that preserves the order of elements as they were added.
 // This implementation is slower than a traditional HashSet or ComparableHashSet, therefore it's

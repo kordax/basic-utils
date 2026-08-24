@@ -6,8 +6,8 @@
 package uset
 
 import (
-	"github.com/kordax/basic-utils/v3/uconst"
-	"github.com/kordax/basic-utils/v3/umap"
+	"github.com/kordax/basic-utils/v4/uconst"
+	"github.com/kordax/basic-utils/v4/umap"
 )
 
 // ComparableHashSet is the same as HashSet, but allows for custom UniqueKey definition.

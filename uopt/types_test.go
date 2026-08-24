@@ -8,7 +8,7 @@ package uopt_test
 import (
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uopt"
+	"github.com/kordax/basic-utils/v4/uopt"
 	"github.com/stretchr/testify/assert"
 )
 

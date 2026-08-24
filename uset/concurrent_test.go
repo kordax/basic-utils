@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uset"
+	"github.com/kordax/basic-utils/v4/uset"
 	"github.com/stretchr/testify/assert"
 )
 

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/kordax/basic-utils/v3/ucast"
-	"github.com/kordax/basic-utils/v3/uconst"
+	"github.com/kordax/basic-utils/v4/ucast"
+	"github.com/kordax/basic-utils/v4/uconst"
 	"golang.org/x/exp/maps"
 )
 

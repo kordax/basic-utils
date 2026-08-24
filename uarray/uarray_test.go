@@ -13,9 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uarray"
-	"github.com/kordax/basic-utils/v3/ucast"
-	"github.com/kordax/basic-utils/v3/umath"
+	"github.com/kordax/basic-utils/v4/uarray"
+	"github.com/kordax/basic-utils/v4/ucast"
+	"github.com/kordax/basic-utils/v4/umath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

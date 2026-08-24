@@ -9,7 +9,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uerror"
+	"github.com/kordax/basic-utils/v4/uerror"
 	"github.com/stretchr/testify/assert"
 )
 

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kordax/basic-utils/v3/uconst"
+	"github.com/kordax/basic-utils/v4/uconst"
 )
 
 type ValueType int

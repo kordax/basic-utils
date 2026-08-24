@@ -8,7 +8,7 @@ package uref_test
 import (
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/uref"
+	"github.com/kordax/basic-utils/v4/uref"
 	"github.com/stretchr/testify/assert"
 )
 

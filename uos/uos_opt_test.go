@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kordax/basic-utils/v3/uos"
-	"github.com/kordax/basic-utils/v3/uref"
+	"github.com/kordax/basic-utils/v4/uos"
+	"github.com/kordax/basic-utils/v4/uref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kordax/basic-utils/v3/uconst"
-	"github.com/kordax/basic-utils/v3/uopt"
+	"github.com/kordax/basic-utils/v4/uconst"
+	"github.com/kordax/basic-utils/v4/uopt"
 )
 
 type BaseCache[K, T any] interface {

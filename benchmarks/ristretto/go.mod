@@ -1,11 +1,9 @@
 module github.com/kordax/basic-utils-benchmarks/ristretto
 
-go 1.26
-
-toolchain go1.26.6
+go 1.27.0
 
 require (
-	github.com/kordax/basic-utils/v3 v3.0.0
+	github.com/kordax/basic-utils/v4 v4.0.0
 	github.com/dgraph-io/ristretto/v2 v2.4.0
 )
 
@@ -17,4 +15,4 @@ require (
 	golang.org/x/sys v0.45.0 // indirect
 )
 
-replace github.com/kordax/basic-utils/v3 => ../..
+replace github.com/kordax/basic-utils/v4 => ../..

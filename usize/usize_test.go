@@ -8,7 +8,7 @@ package usize_test
 import (
 	"testing"
 
-	"github.com/kordax/basic-utils/v3/usize"
+	"github.com/kordax/basic-utils/v4/usize"
 	"github.com/stretchr/testify/require"
 )
 

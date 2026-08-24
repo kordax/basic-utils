@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kordax/basic-utils/v3/uarray"
-	"github.com/kordax/basic-utils/v3/uconst"
-	"github.com/kordax/basic-utils/v3/umap"
-	"github.com/kordax/basic-utils/v3/uopt"
-	"github.com/kordax/basic-utils/v3/upair"
+	"github.com/kordax/basic-utils/v4/uarray"
+	"github.com/kordax/basic-utils/v4/uconst"
+	"github.com/kordax/basic-utils/v4/umap"
+	"github.com/kordax/basic-utils/v4/uopt"
+	"github.com/kordax/basic-utils/v4/upair"
 	"github.com/dgryski/go-farm"
 )
 

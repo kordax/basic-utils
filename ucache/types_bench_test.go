@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kordax/basic-utils/v3/ucache"
-	"github.com/kordax/basic-utils/v3/uopt"
+	"github.com/kordax/basic-utils/v4/ucache"
+	"github.com/kordax/basic-utils/v4/uopt"
 )
 
 func BenchmarkFarmHash64Entity(b *testing.B) {
