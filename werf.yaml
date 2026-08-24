@@ -22,7 +22,7 @@ git:
 ---
 image: builder
 final: false
-from: golang:1.26.6-alpine
+from: golang:1.27-alpine
 {{- if eq (env "NOCACHE") "true" }}
 fromCacheVersion: "{{ env "CI_JOB_STARTED_AT" }}"
 {{- end }}
