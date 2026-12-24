@@ -5,7 +5,11 @@
 
 package uset
 
-import "github.com/kordax/basic-utils/v4/uconst"
+import (
+	"slices"
+
+	"github.com/kordax/basic-utils/v4/uconst"
+)
 
 // OrderedHashSet is a set implementation that preserves the order of elements as they were added.
 // This implementation is slower than a traditional HashSet or ComparableHashSet, therefore it's
@@ -85,7 +89,7 @@ func (s *OrderedHashSet[T, K]) Delete(key K) bool {
 	delete(s.m, key)
 	for i, v := range s.list {
 		if v.Key() == key {
-			s.list = append(s.list[:i], s.list[i+1:]...)
+			s.list = slices.Delete(s.list, i, i+1)
 			break
 		}
 	}

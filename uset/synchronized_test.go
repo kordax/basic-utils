@@ -113,21 +113,34 @@ func TestSynchronizedHashSet_Clear(t *testing.T) {
 	assert.Equal(t, 0, s.Size())
 }
 
-func TestSynchronizedHashSet_NewFromSet(t *testing.T) {
-	t.Parallel()
+func TestSynchronizedHashSet_SharedBacking(t *testing.T) {
+	base := uset.NewHashSet[int]()
+	first := uset.NewSynchronizedHashSetFromSet(base)
+	second := uset.NewSynchronizedHashSetFromSet(base)
+	const count = 1000
 
-	base := uset.NewHashSet(1, 2, 3)
-	s := uset.NewSynchronizedHashSetFromSet(base)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for value := range count {
+			base.Add(value)
+			first.Add(value + count)
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range count {
+			second.Size()
+		}
+	})
+	close(start)
+	wg.Wait()
 
-	assert.ElementsMatch(t, []int{1, 2, 3}, s.Values())
-}
-
-func TestSynchronizedHashSet_Values(t *testing.T) {
-	t.Parallel()
-
-	s := uset.NewSynchronizedHashSet[int]()
-	s.Add(1)
-	s.Add(2)
-
-	assert.ElementsMatch(t, []int{1, 2}, s.Values())
+	assert.Equal(t, count*2, base.Size())
+	assert.Len(t, first.Values(), count*2)
+	assert.Len(t, second.Values(), count*2)
+	second.Clear()
+	assert.Zero(t, base.Size())
+	assert.Zero(t, first.Size())
 }

@@ -6,10 +6,12 @@
 package uset_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/kordax/basic-utils/v4/uset"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHashSet_Add(t *testing.T) {
@@ -70,4 +72,44 @@ func TestHashSet_Clear(t *testing.T) {
 	assert.Equal(t, 0, set.Size())
 	assert.False(t, set.Contains(1))
 	assert.False(t, set.Contains(2))
+}
+
+func TestHashSet_ShallowCopy(t *testing.T) {
+	cases := map[string]*uset.HashSet[int]{
+		"constructed": uset.NewHashSet[int](),
+		"zero value":  {},
+	}
+	for name, base := range cases {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, base.Add(0))
+			copied := *base
+
+			const count = 1000
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				<-start
+				for i := range count {
+					base.Add(i + 1)
+				}
+			})
+			wg.Go(func() {
+				<-start
+				for range count {
+					copied.Size()
+				}
+			})
+			close(start)
+			wg.Wait()
+			assert.Equal(t, count+1, copied.Size())
+
+			require.True(t, copied.Remove(0))
+			assert.False(t, base.Contains(0))
+			copied.Clear()
+			assert.Zero(t, copied.Size())
+			assert.Equal(t, count, base.Size())
+			assert.True(t, copied.Add(0))
+			assert.False(t, base.Contains(0))
+		})
+	}
 }

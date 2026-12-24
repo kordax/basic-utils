@@ -6,11 +6,14 @@
 package uset_test
 
 import (
+	"math"
+	"runtime"
 	"sync"
 	"testing"
 
 	"github.com/kordax/basic-utils/v4/uset"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConcurrentHashSet_Add(t *testing.T) {
@@ -273,4 +276,70 @@ func TestConcurrentHashSet_WithInvalidShardCount(t *testing.T) {
 	set.Clear()
 	assert.Equal(t, 0, set.Size())
 	assert.False(t, set.Contains(1))
+}
+
+func TestConcurrentHashSet_DefaultHashFollowsEquality(t *testing.T) {
+	strings := uset.NewConcurrentHashSet[string]()
+	require.True(t, strings.Add("key"))
+	assert.True(t, strings.Contains("key"))
+	assert.True(t, strings.Remove("key"))
+
+	floats := uset.NewConcurrentHashSet[float64]()
+	negativeZero := math.Copysign(0, -1)
+	require.True(t, floats.Add(0))
+	assert.True(t, floats.Contains(negativeZero))
+	assert.False(t, floats.Add(negativeZero))
+	assert.Equal(t, 1, floats.Size())
+	assert.True(t, floats.Remove(negativeZero))
+}
+
+func TestConcurrentHashSet_SizeDuringCrossShardChanges(t *testing.T) {
+	const lastKey = 31
+	set := uset.NewConcurrentHashSetWithHashAndShards(func(v int) uint64 { return uint64(v) }, lastKey+1)
+	set.Add(0)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for range 20000 {
+			set.Remove(0)
+			set.Add(lastKey)
+			set.Remove(lastKey)
+			set.Add(0)
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 20000 {
+			if size := set.Size(); size > 1 {
+				assert.LessOrEqual(t, size, 1)
+				return
+			}
+		}
+	})
+	close(start)
+	wg.Wait()
+	assert.Equal(t, 1, set.Size())
+}
+
+func TestConcurrentHashSet_ClearAcrossShards(t *testing.T) {
+	const lastKey = 1023
+	set := uset.NewConcurrentHashSetWithHashAndShards(func(v int) uint64 { return uint64(v) }, lastKey+1)
+
+	for range 100 {
+		require.True(t, set.Add(0))
+		require.True(t, set.Add(lastKey))
+		done := make(chan struct{})
+		go func() {
+			set.Clear()
+			close(done)
+		}()
+		for set.Contains(0) {
+			runtime.Gosched()
+		}
+		lastKeyPresent := set.Contains(lastKey)
+		<-done
+		require.False(t, lastKeyPresent, "the first and last shards must be cleared together")
+	}
 }

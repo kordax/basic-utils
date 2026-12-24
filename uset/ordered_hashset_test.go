@@ -10,6 +10,7 @@ import (
 
 	"github.com/kordax/basic-utils/v4/uset"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOrderedHashSet_Add(t *testing.T) {
@@ -98,6 +99,17 @@ func TestOrderedHashSet_Clear(t *testing.T) {
 	assert.Equal(t, 0, set.Size())
 	assert.False(t, set.Contains(testElement{key: 1}))
 	assert.False(t, set.Contains(testElement{key: 2}))
+}
+
+func TestOrderedHashSet_DeleteClearsSliceTail(t *testing.T) {
+	value := &testElement{key: 1}
+	set := uset.NewOrderedHashSet[*testElement, int](value)
+
+	require.True(t, set.Delete(1))
+	list := set.OrderedList()
+	require.Empty(t, list)
+	require.Positive(t, cap(list))
+	assert.Nil(t, list[:1][0])
 }
 
 func TestOrderedHashSet_AsSlice(t *testing.T) {

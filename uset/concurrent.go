@@ -6,10 +6,8 @@
 package uset
 
 import (
+	"hash/maphash"
 	"sync"
-
-	"github.com/kordax/basic-utils/v4/usrlz"
-	"github.com/dgryski/go-farm"
 )
 
 type concurrentShard[T comparable] struct {
@@ -20,6 +18,7 @@ type concurrentShard[T comparable] struct {
 // ConcurrentHashSet is a concurrent-safe hash set implementation that uses sharding.
 // Each shard is protected by its own RWMutex which allows high concurrency for
 // operations on different keys.
+// Membership follows Go equality. Non-reflexive values such as NaN can only be cleared.
 type ConcurrentHashSet[T comparable] struct {
 	hash   func(T) uint64
 	shards []concurrentShard[T]
@@ -43,11 +42,11 @@ func newConcurrentHashSetWithHash[T comparable](hash func(T) uint64, shardCount 
 	}
 }
 
-// NewConcurrentHashSet creates a ConcurrentHashSet with a default Farm64-based hash
-// and a default number of shards.
+// NewConcurrentHashSet creates a ConcurrentHashSet with the default number of shards.
 func NewConcurrentHashSet[T comparable]() *ConcurrentHashSet[T] {
+	seed := maphash.MakeSeed()
 	defaultHash := func(value T) uint64 {
-		return farm.Hash64(usrlz.ToBytes(&value))
+		return maphash.Comparable(seed, value)
 	}
 
 	return newConcurrentHashSetWithHash[T](defaultHash, defaultConcurrentHashSetShards)
@@ -55,12 +54,14 @@ func NewConcurrentHashSet[T comparable]() *ConcurrentHashSet[T] {
 
 // NewConcurrentHashSetWithHash creates a ConcurrentHashSet with a custom hash
 // function and a default number of shards.
+// The hash must be safe for concurrent use and give equal values the same hash.
 func NewConcurrentHashSetWithHash[T comparable](hash func(T) uint64) *ConcurrentHashSet[T] {
 	return newConcurrentHashSetWithHash[T](hash, defaultConcurrentHashSetShards)
 }
 
 // NewConcurrentHashSetWithHashAndShards creates a ConcurrentHashSet with a custom
 // hash function and a custom number of shards.
+// The hash must be safe for concurrent use and give equal values the same hash.
 func NewConcurrentHashSetWithHashAndShards[T comparable](hash func(T) uint64, shardCount int) *ConcurrentHashSet[T] {
 	return newConcurrentHashSetWithHash[T](hash, shardCount)
 }
@@ -144,10 +145,14 @@ func (s *ConcurrentHashSet[T]) Remove(value T) bool {
 
 // Size returns the number of elements in the set.
 func (s *ConcurrentHashSet[T]) Size() int {
+	// Hold every shard before counting to measure the size at one instant.
+	for i := range s.shards {
+		s.shards[i].mu.RLock()
+	}
+
 	total := 0
 	for i := range s.shards {
 		sh := &s.shards[i]
-		sh.mu.RLock()
 		total += len(sh.m)
 		sh.mu.RUnlock()
 	}
@@ -157,10 +162,14 @@ func (s *ConcurrentHashSet[T]) Size() int {
 
 // Clear removes all elements from the set.
 func (s *ConcurrentHashSet[T]) Clear() {
+	// Use the same lock order as Size and acquire all locks before deleting.
+	for i := range s.shards {
+		s.shards[i].mu.Lock()
+	}
+
 	for i := range s.shards {
 		sh := &s.shards[i]
-		sh.mu.Lock()
-		sh.m = make(map[T]struct{})
+		sh.m = nil
 		sh.mu.Unlock()
 	}
 }
