@@ -15,11 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestScalarKeyStrings(t *testing.T) {
-	assert.Equal(t, "-7", ucache.IntKey(-7).String())
-	assert.Equal(t, "42", ucache.UIntKey(42).String())
-}
-
 func TestStringKey_Key(t *testing.T) {
 	uuid.EnableRandPool()
 

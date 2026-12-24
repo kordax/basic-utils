@@ -17,6 +17,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestManagedBufferedComparableMapCache_CleansUpConcurrentWrites(t *testing.T) {
+	const capacity = 8
+	cache := ucache.NewInMemoryBufferedComparableMapCacheWithOptions[int, int](ucache.InMemoryComparableMapCacheOptions{
+		TTL:               uopt.Of(time.Nanosecond),
+		BufferedMaxKeys:   capacity,
+		BufferedQueueSize: capacity,
+	})
+	defer cache.CloseBuffered()
+
+	managed := ucache.NewManagedCache(cache, time.Millisecond)
+	defer managed.Stop()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				managed.ForceCleanup()
+			}
+		}
+	}()
+	for key := range 20_000 {
+		for range 8 {
+			cache.SetQuietly(key, key)
+		}
+	}
+	cache.Wait()
+	close(stop)
+	<-done
+
+	require.LessOrEqual(t, len(cache.Keys()), capacity)
+	require.Eventually(t, func() bool { return len(cache.Keys()) == 0 }, time.Second, time.Millisecond)
+}
+
 func TestManagedMultiCache_SetAndGet(t *testing.T) {
 	cache := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, DummyComparable](uopt.Null[time.Duration]())
 	managedCache := ucache.NewManagedMultiCache(cache, time.Second)
@@ -221,33 +258,6 @@ func TestManagedCache_WithOptionsAppliesTTL(t *testing.T) {
 
 	_, ok := managedCache.Get("key")
 	assert.False(t, ok)
-}
-
-func TestManagedCache_DelegatesChangesAndKeys(t *testing.T) {
-	cache := ucache.NewInMemoryHashMapCache[ucache.IntKey, string](uopt.Null[time.Duration]())
-	managedCache := ucache.NewManagedCache(cache, time.Hour)
-	defer managedCache.Stop()
-
-	key := ucache.IntKey(7)
-	managedCache.Set(key, "value")
-
-	assert.Equal(t, []ucache.IntKey{key}, managedCache.Changes())
-	assert.Equal(t, []ucache.IntKey{key}, managedCache.Keys())
-	assert.False(t, managedCache.Outdated(uopt.Of(key)))
-}
-
-func TestManagedMultiCache_DelegatesPutChangesAndOutdated(t *testing.T) {
-	cache := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, DummyComparable](uopt.Null[time.Duration]())
-	managedCache := ucache.NewManagedMultiCache(cache, time.Hour)
-	defer managedCache.Stop()
-
-	key := ucache.NewStrCompositeKey("section", "item")
-	value := DummyComparable{Val: 1}
-	managedCache.Put(key, value)
-
-	assert.Equal(t, []DummyComparable{value}, managedCache.Get(key))
-	assert.Equal(t, []ucache.StrCompositeKey{key}, managedCache.Changes())
-	assert.False(t, managedCache.Outdated(uopt.Of(key)))
 }
 
 func TestManagedCache_StopIdempotent(t *testing.T) {

@@ -4,35 +4,115 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"strconv"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/kordax/basic-utils/v4/uarray"
-	"github.com/kordax/basic-utils/v4/uconst"
-	"github.com/kordax/basic-utils/v4/umap"
-	"github.com/kordax/basic-utils/v4/uopt"
-	"github.com/kordax/basic-utils/v4/upair"
 	"github.com/dgryski/go-farm"
+	"github.com/kordax/basic-utils/v4/uconst"
+	"github.com/kordax/basic-utils/v4/uopt"
 )
 
-type container[K CompositeKey, T uconst.Comparable] struct {
-	pairs map[int64][]upair.Pair[K, T]
-	node  map[int64]any
+type multiCacheEntry[K CompositeKey, T any] struct {
+	key       K
+	values    []T
+	updatedAt time.Time
+	changed   bool
+}
+
+func findMultiCacheEntry[K CompositeKey, T any](entries []*multiCacheEntry[K, T], key K) *multiCacheEntry[K, T] {
+	for _, entry := range entries {
+		if entry.key.Equals(key) {
+			return entry
+		}
+	}
+	return nil
+}
+
+type treeCacheNode[K CompositeKey, T uconst.Comparable] struct {
+	children map[int64]*treeCacheNode[K, T]
+	entries  []*multiCacheEntry[K, T]
+}
+
+func (n *treeCacheNode[K, T]) node(keys []uconst.Unique, create bool) *treeCacheNode[K, T] {
+	for _, key := range keys {
+		hash := key.Key()
+		child := n.children[hash]
+		if child == nil {
+			if !create {
+				return nil
+			}
+			if n.children == nil {
+				n.children = make(map[int64]*treeCacheNode[K, T])
+			}
+			child = &treeCacheNode[K, T]{}
+			n.children[hash] = child
+		}
+		n = child
+	}
+	return n
+}
+
+func (n *treeCacheNode[K, T]) visitEntries(visit func(*multiCacheEntry[K, T])) {
+	for _, entry := range n.entries {
+		visit(entry)
+	}
+	for _, child := range n.children {
+		child.visitEntries(visit)
+	}
+}
+
+func (n *treeCacheNode[K, T]) drop(keys []uconst.Unique) bool {
+	hash := keys[0].Key()
+	child := n.children[hash]
+	if child == nil {
+		return false
+	}
+	if len(keys) == 1 {
+		child.visitEntries(func(entry *multiCacheEntry[K, T]) { entry.changed = false })
+		delete(n.children, hash)
+	} else {
+		if !child.drop(keys[1:]) {
+			return false
+		}
+		if len(child.entries) == 0 && len(child.children) == 0 {
+			delete(n.children, hash)
+		}
+	}
+	if len(n.children) == 0 {
+		n.children = nil
+	}
+	return true
+}
+
+func (n *treeCacheNode[K, T]) removeExpired(now time.Time, ttl time.Duration) int {
+	removed := 0
+	n.entries = slices.DeleteFunc(n.entries, func(entry *multiCacheEntry[K, T]) bool {
+		if now.Sub(entry.updatedAt) <= ttl {
+			return false
+		}
+		entry.changed = false
+		removed++
+		return true
+	})
+	if len(n.entries) == 0 {
+		n.entries = nil
+	}
+	for hash, child := range n.children {
+		removed += child.removeExpired(now, ttl)
+		if len(child.entries) == 0 && len(child.children) == 0 {
+			delete(n.children, hash)
+		}
+	}
+	if len(n.children) == 0 {
+		n.children = nil
+	}
+	return removed
 }
 
 // The MultiCache interface defines a set of methods for a generic cache implementation.
 // This interface supports setting, getting, and managing cache entries with composite keys.
-// Unlike Cache, it is designed to handle multiple values per key and has a hierarchical key handling.
-//
-// Example:
-// - Set([1, 2, 3], "Value1") => [1, 2, 3] is set with "Value1".
-// - Set([1, 2, 3, 4], "Value2") => [1, 2, 3] is replaced, and [1, 2, 3, 4] is set with "Value2".
-// - Get([1, 2, 3]) => returns nil, as it has been replaced by [1, 2, 3, 4].
-//
-// This hierarchical key handling is useful for scenarios where more specific keys should override
-// the values of their parent keys, providing a clear and structured way to manage cache entries.
+// It stores multiple values per key and supports prefix lookups in the tree implementation.
 type MultiCache[K CompositeKey, T any] interface {
 	// Put inserts a new value(s) into the cache associated with the given key.
 	// If the key already exists in the cache, it appends the new value(s) to the existing values.
@@ -89,317 +169,189 @@ type MultiCache[K CompositeKey, T any] interface {
 // TTL parameter in cache doesn't automatically clean up all the entries.
 // Use ManagedMultiCache wrapper to automatically manage outdated keys.
 type InMemoryTreeMultiCache[K CompositeKey, T uconst.Comparable] struct {
-	values  map[int64]any
-	changes []K
-
-	lastUpdatedKeys map[string]time.Time
-	lastUpdated     time.Time
-	ttl             *time.Duration
+	root        treeCacheNode[K, T]
+	changes     []*multiCacheEntry[K, T]
+	lastUpdated time.Time
+	ttl         *time.Duration
 
 	vMtx sync.Mutex
 }
 
-// NewInMemoryTreeMultiCache creates a new instance of the InMemoryTreeMultiCache.
-// It takes an optional TTL (time-to-live) parameter to set expiration time for cache entries.
-// If the TTL is not provided, cache entries will not expire.
-// Note on hierarchical key handling:
-//   - If a composite key (e.g., [1, 2, 3]) is already set, any broader keys that share the same prefix
-//     (e.g., [1, 2]) are considered "busy" as part of the hierarchy.
-//   - Setting a more specific key (e.g., [1, 2, 3, 4]) will replace the broader key's value (e.g., [1, 2, 3]).
-//   - This design ensures that more specific keys take precedence and can replace the values of their parent keys.
-//   - Additionally, retrieving a value using a broader key (e.g., [1, 2]) will return the values of the most specific key
-//     that shares the prefix (e.g., [1, 2, 3, 4]).
+// NewInMemoryTreeMultiCache creates a cache with prefix lookups and an optional TTL.
 func NewInMemoryTreeMultiCache[K CompositeKey, T uconst.Comparable](ttl uopt.Opt[time.Duration]) MultiCache[K, T] {
-	c := &InMemoryTreeMultiCache[K, T]{
-		values:          make(map[int64]any),
-		changes:         make([]K, 0),
-		lastUpdatedKeys: make(map[string]time.Time),
-	}
+	c := &InMemoryTreeMultiCache[K, T]{changes: make([]*multiCacheEntry[K, T], 0)}
 	c.SetTTL(ttl)
-
 	return c
 }
 
 func (c *InMemoryTreeMultiCache[K, T]) SetTTL(ttl uopt.Opt[time.Duration]) {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-
+	c.ttl = nil
 	if ttl.Present() {
-		t := ttl.OrElse(0)
-		c.ttl = &t
+		duration := ttl.OrElse(0)
+		c.ttl = &duration
+	}
+}
+
+// Put adds values under the given key and tracks the key in Changes.
+func (c *InMemoryTreeMultiCache[K, T]) Put(key K, values ...T) {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	c.put(key, key.Keys(), true, values)
+}
+
+// Set replaces the entries under the given prefix with the provided values.
+func (c *InMemoryTreeMultiCache[K, T]) Set(key K, values ...T) {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	keys := key.Keys()
+	c.dropKey(keys)
+	c.put(key, keys, true, values)
+}
+
+// PutQuietly adds values without adding the key to Changes.
+func (c *InMemoryTreeMultiCache[K, T]) PutQuietly(key K, values ...T) {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	c.put(key, key.Keys(), false, values)
+}
+
+func (c *InMemoryTreeMultiCache[K, T]) put(key K, keys []uconst.Unique, track bool, values []T) {
+	if len(keys) == 0 {
 		return
 	}
-	c.ttl = nil
+	node := c.root.node(keys, len(values) != 0)
+	if node == nil {
+		return
+	}
+	entry := findMultiCacheEntry(node.entries, key)
+	if entry == nil {
+		if len(values) == 0 {
+			return
+		}
+		entry = &multiCacheEntry[K, T]{key: key}
+		node.entries = append(node.entries, entry)
+	}
+	for _, value := range values {
+		i := slices.IndexFunc(entry.values, func(existing T) bool { return existing.Equals(value) })
+		if i >= 0 {
+			entry.values[i] = value
+		} else {
+			entry.values = append(entry.values, value)
+		}
+	}
+	if track && !entry.changed {
+		entry.changed = true
+		c.changes = append(c.changes, entry)
+	}
+	entry.updatedAt = time.Now()
+	c.lastUpdated = entry.updatedAt
 }
 
-// Put inserts a new value(s) into the cache associated with the given key.
-// If the key already exists in the cache, it appends the new value(s) to the existing values.
-// This operation is relatively fast for shallow depth keys, but becomes slower as the depth increases.
-func (c *InMemoryTreeMultiCache[K, T]) Put(key K, val ...T) {
-	c.vMtx.Lock()
-	defer c.vMtx.Unlock()
-	c.put(key, val...)
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = time.Now()
-	c.lastUpdated = time.Now()
-}
-
-// Set inserts a new value(s) into the cache associated with the given key.
-// If the key already exists in the cache, this method will overwrite the existing values.
-func (c *InMemoryTreeMultiCache[K, T]) Set(key K, val ...T) {
-	c.vMtx.Lock()
-	defer c.vMtx.Unlock()
-	c.dropKeyRecursively(key.Keys(), 0, c.values)
-	c.put(key, val...)
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = time.Now()
-	c.lastUpdated = time.Now()
-}
-
-// PutQuietly behaves like the Put method but does not update the cache state or add any changes to the cache, making it
-// much faster alternative to Put and Set.
-// This method is useful when you want to add values to the cache without triggering any side effects.
-func (c *InMemoryTreeMultiCache[K, T]) PutQuietly(key K, val ...T) {
-	c.vMtx.Lock()
-	defer c.vMtx.Unlock()
-	c.addTran(key, val...)
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = time.Now()
-	c.lastUpdated = time.Now()
-}
-
-// Get retrieves the value(s) associated with the given key from the cache.
-// If the key is not found, it returns an empty slice.
-// Retrieval is fast, especially for shallow depth keys.
+// Get returns the values stored at the prefix and its descendants.
 func (c *InMemoryTreeMultiCache[K, T]) Get(key K) []T {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
 
-	bucket := c.tryToGetBucket(key.Keys())
 	result := make([]T, 0)
-	for _, pairs := range bucket {
-		for _, p := range pairs {
-			result = append(result, p.Right)
-		}
+	keys := key.Keys()
+	if len(keys) == 0 {
+		return result
 	}
-
+	if node := c.root.node(keys, false); node != nil {
+		node.visitEntries(func(entry *multiCacheEntry[K, T]) {
+			result = append(result, entry.values...)
+		})
+	}
 	return result
 }
 
-// Changes returns a slice of keys that have been modified in the cache.
-// This method provides a way to track changes made to the cache, useful for scenarios like cache syncing.
+// Changes returns a snapshot of the tracked keys.
 func (c *InMemoryTreeMultiCache[K, T]) Changes() []K {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	return c.changes
+	if c.changes == nil {
+		return nil
+	}
+	result := make([]K, 0, len(c.changes))
+	for _, entry := range c.changes {
+		result = append(result, entry.key)
+	}
+	return result
 }
 
 func (c *InMemoryTreeMultiCache[K, T]) Keys() []K {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
 
-	pairs := c.getNodePairsFlat(c.values, make(map[int64][]upair.Pair[K, T]))
-	resultByKey := make(map[string]K, len(pairs))
-	for _, bucket := range pairs {
-		for _, pair := range bucket {
-			resultByKey[keysAsString(pair.Left.Keys())] = pair.Left
-		}
-	}
-
-	return umap.Values(resultByKey)
+	result := make([]K, 0)
+	c.root.visitEntries(func(entry *multiCacheEntry[K, T]) {
+		result = append(result, entry.key)
+	})
+	return result
 }
 
 // Drop removes all entries from the cache.
-// This is a complete reset of the cache, useful when you want to clear the cache and start fresh.
 func (c *InMemoryTreeMultiCache[K, T]) Drop() {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	c.dropAll()
-	c.lastUpdatedKeys = make(map[string]time.Time)
-}
-
-// DropKey removes the value(s) associated with the given key from the cache.
-func (c *InMemoryTreeMultiCache[K, T]) DropKey(key K) {
-	c.vMtx.Lock()
-	defer c.vMtx.Unlock()
-	c.dropKeyRecursively(key.Keys(), 0, c.values)
-	delete(c.lastUpdatedKeys, keysAsString(key.Keys()))
-	ind, _ := uarray.ContainsPredicate(c.changes, func(v K) bool {
-		return v.Equals(key)
-	})
-	if ind > -1 {
-		c.changes = uarray.CopyWithoutIndex(c.changes, ind)
-	}
-}
-
-// Outdated checks if a given key or the entire cache is outdated based on the TTL.
-// If no key is provided or key was not found, it checks the last updated time of the entire cache.
-// If a key is provided and found, it checks the last updated time of that specific key.
-func (c *InMemoryTreeMultiCache[K, T]) Outdated(key uopt.Opt[K]) bool {
-	c.vMtx.Lock()
-	defer c.vMtx.Unlock()
-
-	if c.ttl == nil {
-		return false
-	}
-
-	if !key.Present() {
-		return time.Since(c.lastUpdated) > *c.ttl
-	}
-
-	k := key.Get()
-	if lu, ok := c.lastUpdatedKeys[keysAsString((*k).Keys())]; ok {
-		return time.Since(lu) > *c.ttl
-	} else {
-		return true
-	}
-}
-
-func (c *InMemoryTreeMultiCache[K, T]) dropAll() {
-	c.values = make(map[int64]any)
+	c.root = treeCacheNode[K, T]{}
 	c.changes = nil
 }
 
-func (c *InMemoryTreeMultiCache[K, T]) put(key K, val ...T) {
-	c.addTran(key, val...)
-	changes := len(c.changes) == 0
-	found := false
-	for _, diff := range c.changes {
-		if uarray.EqualsWithOrder(diff.Keys(), key.Keys()) {
-			if !diff.Equals(key) {
-				changes = true
-				break
-			}
-			found = true
-			continue
-		}
-	}
-	if changes || !found {
-		c.changes = append(c.changes, key)
+// DropKey removes the entries under the given prefix.
+func (c *InMemoryTreeMultiCache[K, T]) DropKey(key K) {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	c.dropKey(key.Keys())
+}
+
+func (c *InMemoryTreeMultiCache[K, T]) dropKey(keys []uconst.Unique) {
+	if len(keys) > 0 && c.root.drop(keys) {
+		c.compactChanges()
 	}
 }
 
-func (c *InMemoryTreeMultiCache[K, T]) addTran(key K, values ...T) {
-	keys := key.Keys()
-	if len(keys) == 0 {
-		return
-	}
-
-	bucket := c.tryToGetBucket(keys)
-	lowKey := key.Keys()[len(keys)-1].Key()
-
-	for _, value := range values {
-		if ind, _ := uarray.ContainsPredicate(bucket[lowKey], func(v upair.Pair[K, T]) bool {
-			return v.Right.Equals(value)
-		}); ind > -1 {
-			bucket[lowKey][ind] = upair.Of[K, T](key, value)
-		} else {
-			bucket[lowKey] = append(bucket[lowKey], upair.Of[K, T](key, value))
-		}
+func (c *InMemoryTreeMultiCache[K, T]) compactChanges() {
+	c.changes = slices.DeleteFunc(c.changes, func(entry *multiCacheEntry[K, T]) bool {
+		return !entry.changed
+	})
+	if len(c.changes) == 0 {
+		c.changes = nil
 	}
 }
 
-func (c *InMemoryTreeMultiCache[K, T]) dropKeyRecursively(keys []uconst.Unique, n int, bucket map[int64]any) {
-	key := keys[n].Key()
-	interBucket := bucket[key]
-	if interBucket != nil {
-		switch b := interBucket.(type) {
-		case container[K, T]:
-			if n+1 == len(keys) {
-				delete(bucket, key)
-			} else {
-				c.dropKeyRecursively(keys, n+1, b.node)
-			}
-		default:
-			delete(bucket, key)
+// Outdated checks the TTL of the given key, or the last update to the cache if no key is given.
+func (c *InMemoryTreeMultiCache[K, T]) Outdated(key uopt.Opt[K]) bool {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	if c.ttl == nil {
+		return false
+	}
+	k := key.Get()
+	if k == nil {
+		return time.Since(c.lastUpdated) > *c.ttl
+	}
+	if node := c.root.node((*k).Keys(), false); node != nil {
+		if entry := findMultiCacheEntry(node.entries, *k); entry != nil {
+			return time.Since(entry.updatedAt) > *c.ttl
 		}
 	}
+	return true
 }
 
-func (c *InMemoryTreeMultiCache[K, T]) tryToGetBucket(keys []uconst.Unique) map[int64][]upair.Pair[K, T] {
-	return c.getBucket(keys, 0, c.values)
-}
-
-func (c *InMemoryTreeMultiCache[K, T]) getBucket(keys []uconst.Unique, n int, interBucket map[int64]any) map[int64][]upair.Pair[K, T] {
-	if keys == nil || n >= len(keys) {
-		return nil
+func (c *InMemoryTreeMultiCache[K, T]) removeOutdated() int {
+	c.vMtx.Lock()
+	defer c.vMtx.Unlock()
+	if c.ttl == nil {
+		return 0
 	}
-
-	hash := keys[n].Key()
-	if bucket, ok := interBucket[hash]; ok {
-		switch b := bucket.(type) {
-		case map[int64][]upair.Pair[K, T]:
-			if n+1 < len(keys) {
-				interBucket[hash] = container[K, T]{
-					node:  make(map[int64]any),
-					pairs: b,
-				}
-				return c.getBucket(keys, n+1, interBucket[hash].(container[K, T]).node)
-			} else {
-				return b
-			}
-		case container[K, T]:
-			if n+1 == len(keys) {
-				result := make(map[int64][]upair.Pair[K, T])
-				for k, e := range b.pairs {
-					result[k] = append(result[k], e...)
-				}
-				if b.node != nil {
-					result = c.getNodePairsFlat(b.node, result)
-				}
-
-				return result
-			}
-
-			return c.getBucket(keys, n+1, b.node)
-		}
-	} else {
-		if n+1 == len(keys) {
-			interBucket[hash] = map[int64][]upair.Pair[K, T]{
-				hash: nil,
-			}
-			return interBucket[hash].(map[int64][]upair.Pair[K, T])
-		} else {
-			if entry, ok := interBucket[hash]; !ok {
-				interBucket[hash] = container[K, T]{
-					node:  make(map[int64]any),
-					pairs: make(map[int64][]upair.Pair[K, T]),
-				}
-				return c.getBucket(keys, n+1, interBucket[hash].(container[K, T]).node)
-			} else {
-				switch e := entry.(type) {
-				case map[int64][]upair.Pair[K, T]:
-					interBucket[hash] = container[K, T]{
-						node:  make(map[int64]any),
-						pairs: e,
-					}
-					return c.getBucket(keys, n+1, interBucket[hash].(container[K, T]).node)
-				case container[K, T]:
-					interBucket[hash] = container[K, T]{
-						pairs: e.pairs,
-					}
-					return c.getBucket(keys, n+1, e.node)
-				}
-			}
-		}
+	removed := c.root.removeExpired(time.Now(), *c.ttl)
+	if removed > 0 {
+		c.compactChanges()
 	}
-
-	return nil
-}
-
-func (c *InMemoryTreeMultiCache[K, T]) getNodePairsFlat(node map[int64]any, result map[int64][]upair.Pair[K, T]) map[int64][]upair.Pair[K, T] {
-	for _, entry := range node {
-		switch e := entry.(type) {
-		case map[int64][]upair.Pair[K, T]:
-			for hash, pair := range e {
-				result[hash] = append(result[hash], pair...)
-			}
-		case container[K, T]:
-			for hash, pair := range e.pairs {
-				result[hash] = append(result[hash], pair...)
-			}
-			result = c.getNodePairsFlat(e.node, result)
-		}
-	}
-
-	return result
+	return removed
 }
 
 // InMemoryHashMapMultiCache provides an in-memory caching mechanism using hashmaps.
@@ -421,42 +373,32 @@ func (c *InMemoryTreeMultiCache[K, T]) getNodePairsFlat(node map[int64]any, resu
 // TTL parameter in cache doesn't automatically clean up all the entries.
 // Use ManagedMultiCache wrapper to automatically manage outdated keys.
 type InMemoryHashMapMultiCache[K CompositeKey, T any, H comparable] struct {
-	values  map[H][]T
-	changes map[H]K
-
-	lastUpdatedKeys map[string]keyContainer[K]
-	lastUpdated     time.Time
-	ttl             *time.Duration
+	values      map[H][]*multiCacheEntry[K, T]
+	lastUpdated time.Time
+	ttl         *time.Duration
 
 	toHash func(keys []uconst.Unique) H
 	vMtx   sync.Mutex
 }
 
-// NewInMemoryHashMapMultiCache creates a new instance of the InMemoryHashMapMultiCache.
-// It takes a hashing function to translate the composite keys to a desired hash type,
-// and an optional time-to-live duration for the cache entries.
+// NewInMemoryHashMapMultiCache creates a cache using the given hash function and optional TTL.
 func NewInMemoryHashMapMultiCache[K CompositeKey, T any, H comparable](toHash func(keys []uconst.Unique) H, ttl uopt.Opt[time.Duration]) *InMemoryHashMapMultiCache[K, T, H] {
 	c := &InMemoryHashMapMultiCache[K, T, H]{
-		values:          make(map[H][]T),
-		changes:         make(map[H]K, 0),
-		lastUpdatedKeys: make(map[string]keyContainer[K]),
-		toHash:          toHash,
+		values: make(map[H][]*multiCacheEntry[K, T]),
+		toHash: toHash,
 	}
 	c.SetTTL(ttl)
-
 	return c
 }
 
 func (c *InMemoryHashMapMultiCache[K, T, H]) SetTTL(ttl uopt.Opt[time.Duration]) {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-
-	if ttl.Present() {
-		t := ttl.OrElse(0)
-		c.ttl = &t
-		return
-	}
 	c.ttl = nil
+	if ttl.Present() {
+		duration := ttl.OrElse(0)
+		c.ttl = &duration
+	}
 }
 
 // NewDefaultHashMapMultiCache creates a new instance of the InMemoryHashMapMultiCache using SHA256 as the hashing algorithm.
@@ -491,177 +433,147 @@ func NewSha256HashMapMultiCache[K CompositeKey, T uconst.Comparable](ttl uopt.Op
 	}, ttl)
 }
 
-// Put adds the given values to the cache associated with the provided key.
-// If the key already exists, the values are updated. The insertion is thread-safe.
+// Put appends values to the given key and tracks it in Changes.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Put(key K, values ...T) {
 	if len(values) == 0 {
 		return
 	}
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	c.put(key, values...)
-	n := time.Now()
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = keyContainer[K]{
-		key:       key,
-		updatedAt: n,
-	}
-	c.lastUpdated = n
+	entry := c.putEntry(key)
+	entry.values = append(entry.values, values...)
+	entry.changed = true
 }
 
-// Set updates the cache values for the provided key. If the key already exists,
-// its previous values are removed before adding the new values. The operation is thread-safe.
+// Set replaces the values at the given key and tracks it in Changes.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Set(key K, values ...T) {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	c.dropKey(key.Keys())
-	c.put(key, values...)
-	n := time.Now()
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = keyContainer[K]{
-		key:       key,
-		updatedAt: n,
-	}
-	c.lastUpdated = n
+	entry := c.putEntry(key)
+	entry.values = append([]T(nil), values...)
+	entry.changed = true
 }
 
-// PutQuietly adds values to the cache for the provided key but does so without
-// altering the change history. This operation can be used when modifications should not trigger cache change diff.
+// PutQuietly appends values without adding the key to Changes.
 func (c *InMemoryHashMapMultiCache[K, T, H]) PutQuietly(key K, values ...T) {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	c.addTran(key, values...)
-	n := time.Now()
-	c.lastUpdatedKeys[keysAsString(key.Keys())] = keyContainer[K]{
-		key:       key,
-		updatedAt: n,
-	}
-	c.lastUpdated = n
+	entry := c.putEntry(key)
+	entry.values = append(entry.values, values...)
 }
 
-// Get retrieves the values associated with the provided key from the cache.
-// The operation is thread-safe and does not alter the change history.
+func (c *InMemoryHashMapMultiCache[K, T, H]) putEntry(key K) *multiCacheEntry[K, T] {
+	hash := c.toHash(key.Keys())
+	entry := findMultiCacheEntry(c.values[hash], key)
+	if entry == nil {
+		entry = &multiCacheEntry[K, T]{key: key}
+		c.values[hash] = append(c.values[hash], entry)
+	}
+	entry.updatedAt = time.Now()
+	c.lastUpdated = entry.updatedAt
+	return entry
+}
+
+// Get returns a copy of the values in the key's hash bucket.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Get(key K) []T {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	return c.values[c.toHash(key.Keys())]
+	entries := c.values[c.toHash(key.Keys())]
+	if len(entries) == 1 {
+		return slices.Clone(entries[0].values)
+	}
+	var result []T
+	for _, entry := range entries {
+		result = append(result, entry.values...)
+	}
+	return result
 }
 
-// Changes returns a list of keys that have experienced changes in the cache since the last reset.
+// Changes returns a snapshot of the tracked keys.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Changes() []K {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
 
-	return umap.Values(c.changes)
+	result := make([]K, 0, len(c.values))
+	for _, bucket := range c.values {
+		for _, entry := range bucket {
+			if entry.changed {
+				result = append(result, entry.key)
+			}
+		}
+	}
+	return result
 }
 
 func (c *InMemoryHashMapMultiCache[K, T, H]) Keys() []K {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
 
-	result := make([]K, 0, len(c.lastUpdatedKeys))
-	for _, key := range c.lastUpdatedKeys {
-		result = append(result, key.key)
+	result := make([]K, 0, len(c.values))
+	for _, bucket := range c.values {
+		for _, entry := range bucket {
+			result = append(result, entry.key)
+		}
 	}
-
 	return result
 }
 
-// Drop completely clears the cache, removing all entries. The operation is thread-safe.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Drop() {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	c.dropAll()
-	c.lastUpdatedKeys = make(map[string]keyContainer[K])
+	c.values = make(map[H][]*multiCacheEntry[K, T])
 }
 
-// DropKey removes the values associated with the provided key from the cache. The operation is thread-safe.
 func (c *InMemoryHashMapMultiCache[K, T, H]) DropKey(key K) {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-	hash := c.dropKey(key.Keys())
-	delete(c.lastUpdatedKeys, keysAsString(key.Keys()))
-	delete(c.changes, hash)
+	hash := c.toHash(key.Keys())
+	bucket := slices.DeleteFunc(c.values[hash], func(entry *multiCacheEntry[K, T]) bool {
+		return entry.key.Equals(key)
+	})
+	if len(bucket) == 0 {
+		delete(c.values, hash)
+	} else {
+		c.values[hash] = bucket
+	}
 }
 
-// Outdated checks if the provided key or the entire cache (if no key is provided)
-// is outdated based on the set TTL. Returns true if outdated, false otherwise.
+// Outdated checks the TTL of the given key, or the last update to the cache if no key is given.
 func (c *InMemoryHashMapMultiCache[K, T, H]) Outdated(key uopt.Opt[K]) bool {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-
 	if c.ttl == nil {
 		return false
-	} else {
-		if key.Present() {
-			k := key.Get()
-			if lu, ok := c.lastUpdatedKeys[keysAsString((*k).Keys())]; ok {
-				return time.Since(lu.updatedAt) > *c.ttl
-			} else {
-				return true
-			}
-		} else {
-			return time.Since(c.lastUpdated) > *c.ttl
-		}
 	}
+	k := key.Get()
+	if k == nil {
+		return time.Since(c.lastUpdated) > *c.ttl
+	}
+	entry := findMultiCacheEntry(c.values[c.toHash((*k).Keys())], *k)
+	return entry == nil || time.Since(entry.updatedAt) > *c.ttl
 }
 
 func (c *InMemoryHashMapMultiCache[K, T, H]) RemoveOutdated() int {
 	c.vMtx.Lock()
 	defer c.vMtx.Unlock()
-
 	if c.ttl == nil {
 		return 0
 	}
 
-	var expired []K
-	for _, lu := range c.lastUpdatedKeys {
-		if time.Since(lu.updatedAt) > *c.ttl {
-			expired = append(expired, lu.key)
+	now := time.Now()
+	removed := 0
+	for hash, entries := range c.values {
+		bucket := slices.DeleteFunc(entries, func(entry *multiCacheEntry[K, T]) bool {
+			return now.Sub(entry.updatedAt) > *c.ttl
+		})
+		removed += len(entries) - len(bucket)
+		if len(bucket) == 0 {
+			delete(c.values, hash)
+		} else {
+			c.values[hash] = bucket
 		}
 	}
-	for _, key := range expired {
-		hash := c.dropKey(key.Keys())
-		delete(c.lastUpdatedKeys, keysAsString(key.Keys()))
-		delete(c.changes, hash)
-	}
-
-	return len(expired)
-}
-
-func (c *InMemoryHashMapMultiCache[K, T, H]) dropAll() {
-	c.values = make(map[H][]T)
-	c.changes = make(map[H]K)
-}
-
-func (c *InMemoryHashMapMultiCache[K, T, H]) put(key K, values ...T) {
-	hash := c.addTran(key, values...)
-	changes := len(c.changes) == 0
-	found := false
-	for _, diff := range c.changes {
-		if uarray.EqualsWithOrder(diff.Keys(), key.Keys()) {
-			if !diff.Equals(key) {
-				changes = true
-				break
-			}
-			found = true
-			continue
-		}
-	}
-	if changes || !found {
-		c.changes[hash] = key
-	}
-}
-
-func (c *InMemoryHashMapMultiCache[K, T, H]) addTran(key K, values ...T) H {
-	hash := c.toHash(key.Keys())
-	c.values[hash] = append(c.values[hash], values...)
-
-	return hash
-}
-
-func (c *InMemoryHashMapMultiCache[K, T, H]) dropKey(keys []uconst.Unique) H {
-	hash := c.toHash(keys)
-	delete(c.values, c.toHash(keys))
-	return hash
+	return removed
 }
 
 func intToBytes(buffer *bytes.Buffer, num int64) []byte {
@@ -669,16 +581,4 @@ func intToBytes(buffer *bytes.Buffer, num int64) []byte {
 	_ = binary.Write(buffer, binary.LittleEndian, num)
 
 	return buffer.Bytes()
-}
-
-func keysAsString(keys []uconst.Unique) string {
-	var sb strings.Builder
-	for _, key := range keys {
-		part := strconv.FormatInt(key.Key(), 10)
-		sb.WriteString(strconv.Itoa(len(part)))
-		sb.WriteByte(':')
-		sb.WriteString(part)
-		sb.WriteByte(';')
-	}
-	return sb.String()
 }

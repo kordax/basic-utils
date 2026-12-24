@@ -17,6 +17,7 @@ type ManagedCache[K any, T any] struct {
 	stopChan chan struct{}
 	wg       sync.WaitGroup
 	stopOnce sync.Once
+	cleanup  managedCleanup
 }
 
 type ManagedCacheOptions struct {
@@ -26,6 +27,57 @@ type ManagedCacheOptions struct {
 
 type outdatedCleaner interface {
 	RemoveOutdated() int
+}
+
+type managedCleanup struct {
+	atomicCleanup func() int
+	fallbackMtx   sync.Mutex
+}
+
+func atomicCleanupFor(cache any) func() int {
+	if cleaner, ok := cache.(outdatedCleaner); ok {
+		return cleaner.RemoveOutdated
+	}
+	if cleaner, ok := cache.(interface{ removeOutdated() int }); ok {
+		return cleaner.removeOutdated
+	}
+	return nil
+}
+
+func (c *managedCleanup) lockFallback() {
+	if c.atomicCleanup == nil {
+		c.fallbackMtx.Lock()
+	}
+}
+
+func (c *managedCleanup) unlockFallback() {
+	if c.atomicCleanup == nil {
+		c.fallbackMtx.Unlock()
+	}
+}
+
+type cleanupCache[K any] interface {
+	Keys() []K
+	Outdated(uopt.Opt[K]) bool
+	DropKey(K)
+}
+
+func cleanManagedCache[K any](cleanup *managedCleanup, cache cleanupCache[K]) int {
+	if cleanup.atomicCleanup != nil {
+		return cleanup.atomicCleanup()
+	}
+	// Custom caches without atomic cleanup must use this wrapper for their writes.
+	cleanup.fallbackMtx.Lock()
+	defer cleanup.fallbackMtx.Unlock()
+
+	removed := 0
+	for _, key := range cache.Keys() {
+		if cache.Outdated(uopt.Of(key)) {
+			cache.DropKey(key)
+			removed++
+		}
+	}
+	return removed
 }
 
 func NewManagedCache[K any, T any](cache BaseCache[K, T], tick time.Duration) *ManagedCache[K, T] {
@@ -46,6 +98,7 @@ func NewManagedCacheWithOptions[K any, T any](cache BaseCache[K, T], options Man
 	b := &ManagedCache[K, T]{
 		cache:    cache,
 		stopChan: make(chan struct{}),
+		cleanup:  managedCleanup{atomicCleanup: atomicCleanupFor(cache)},
 	}
 
 	b.wg.Add(1)
@@ -70,15 +123,11 @@ func (b *ManagedCache[K, T]) cleanupRoutine(tick time.Duration) {
 }
 
 func (b *ManagedCache[K, T]) ForceCleanup() {
-	if cleaner, ok := any(b.cache).(outdatedCleaner); ok {
-		cleaner.RemoveOutdated()
-		return
-	}
-	for _, key := range b.cache.Keys() {
-		if b.cache.Outdated(uopt.Of(key)) {
-			b.cache.DropKey(key)
-		}
-	}
+	b.removeOutdated()
+}
+
+func (b *ManagedCache[K, T]) removeOutdated() int {
+	return cleanManagedCache(&b.cleanup, b.cache)
 }
 
 func (b *ManagedCache[K, T]) Stop() {
@@ -89,14 +138,20 @@ func (b *ManagedCache[K, T]) Stop() {
 }
 
 func (b *ManagedCache[K, T]) Set(key K, value T) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.Set(key, value)
 }
 
 func (b *ManagedCache[K, T]) Get(key K) (*T, bool) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	return b.cache.Get(key)
 }
 
 func (b *ManagedCache[K, T]) GetValue(key K) (T, bool) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	return b.cache.GetValue(key)
 }
 
@@ -109,10 +164,14 @@ func (b *ManagedCache[K, T]) Keys() []K {
 }
 
 func (b *ManagedCache[K, T]) Drop() {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.Drop()
 }
 
 func (b *ManagedCache[K, T]) DropKey(key K) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.DropKey(key)
 }
 
@@ -121,6 +180,8 @@ func (b *ManagedCache[K, T]) Outdated(key uopt.Opt[K]) bool {
 }
 
 func (b *ManagedCache[K, T]) SetQuietly(key K, value T) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.SetQuietly(key, value)
 }
 
@@ -133,6 +194,7 @@ type ManagedMultiCache[K CompositeKey, T uconst.Comparable] struct {
 	stopChan chan struct{}
 	wg       sync.WaitGroup
 	stopOnce sync.Once
+	cleanup  managedCleanup
 }
 
 func NewManagedMultiCache[K CompositeKey, T uconst.Comparable](cache MultiCache[K, T], tick time.Duration) *ManagedMultiCache[K, T] {
@@ -153,6 +215,7 @@ func NewManagedMultiCacheWithOptions[K CompositeKey, T uconst.Comparable](cache 
 	b := &ManagedMultiCache[K, T]{
 		cache:    cache,
 		stopChan: make(chan struct{}),
+		cleanup:  managedCleanup{atomicCleanup: atomicCleanupFor(cache)},
 	}
 
 	b.wg.Add(1)
@@ -177,15 +240,11 @@ func (b *ManagedMultiCache[K, T]) cleanupRoutine(tick time.Duration) {
 }
 
 func (b *ManagedMultiCache[K, T]) ForceCleanup() {
-	if cleaner, ok := any(b.cache).(outdatedCleaner); ok {
-		cleaner.RemoveOutdated()
-		return
-	}
-	for _, key := range b.cache.Keys() {
-		if b.cache.Outdated(uopt.Of(key)) {
-			b.cache.DropKey(key)
-		}
-	}
+	b.removeOutdated()
+}
+
+func (b *ManagedMultiCache[K, T]) removeOutdated() int {
+	return cleanManagedCache(&b.cleanup, b.cache)
 }
 
 func (b *ManagedMultiCache[K, T]) Stop() {
@@ -196,14 +255,20 @@ func (b *ManagedMultiCache[K, T]) Stop() {
 }
 
 func (b *ManagedMultiCache[K, T]) Put(key K, values ...T) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.Put(key, values...)
 }
 
 func (b *ManagedMultiCache[K, T]) Set(key K, values ...T) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.Set(key, values...)
 }
 
 func (b *ManagedMultiCache[K, T]) Get(key K) []T {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	return b.cache.Get(key)
 }
 
@@ -212,10 +277,14 @@ func (b *ManagedMultiCache[K, T]) Changes() []K {
 }
 
 func (b *ManagedMultiCache[K, T]) Drop() {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.Drop()
 }
 
 func (b *ManagedMultiCache[K, T]) DropKey(key K) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.DropKey(key)
 }
 
@@ -224,5 +293,7 @@ func (b *ManagedMultiCache[K, T]) Outdated(key uopt.Opt[K]) bool {
 }
 
 func (b *ManagedMultiCache[K, T]) PutQuietly(key K, values ...T) {
+	b.cleanup.lockFallback()
+	defer b.cleanup.unlockFallback()
 	b.cache.PutQuietly(key, values...)
 }

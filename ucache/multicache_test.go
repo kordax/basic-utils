@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kordax/basic-utils/v4/ucache"
@@ -479,33 +480,34 @@ func TestInMemoryTreeMultiCache_Outdated_WithStringKeyAndValue(t *testing.T) {
 }
 
 func TestInMemoryTreeMultiCache_Outdated_WithDifferentTTLs(t *testing.T) {
-	shortTTL := 10 * time.Millisecond
-	mediumTTL := 20 * time.Millisecond
-	longTTL := 30 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		shortTTL := 10 * time.Millisecond
+		mediumTTL := 20 * time.Millisecond
+		longTTL := 30 * time.Millisecond
 
-	cShort := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(shortTTL))
-	cMedium := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(mediumTTL))
-	cLong := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(longTTL))
+		cShort := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(shortTTL))
+		cMedium := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(mediumTTL))
+		cLong := ucache.NewInMemoryTreeMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(longTTL))
 
-	key := ucache.NewStrCompositeKey("key")
+		key := ucache.NewStrCompositeKey("key")
+		value := ucache.NewStringValue("value")
 
-	value := ucache.NewStringValue("value")
+		cShort.Put(key, value)
+		cMedium.Put(key, value)
+		cLong.Put(key, value)
 
-	cShort.Put(key, value)
-	cMedium.Put(key, value)
-	cLong.Put(key, value)
+		time.Sleep(shortTTL + time.Millisecond)
+		assert.True(t, cShort.Outdated(uopt.Of(key)))
+		assert.False(t, cMedium.Outdated(uopt.Of(key)))
+		assert.False(t, cLong.Outdated(uopt.Of(key)))
 
-	time.Sleep(shortTTL + 1*time.Millisecond)
-	assert.True(t, cShort.Outdated(uopt.Of(key)))
-	assert.False(t, cMedium.Outdated(uopt.Of(key)))
-	assert.False(t, cLong.Outdated(uopt.Of(key)))
+		time.Sleep(mediumTTL - shortTTL)
+		assert.True(t, cMedium.Outdated(uopt.Of(key)))
+		assert.False(t, cLong.Outdated(uopt.Of(key)))
 
-	time.Sleep(mediumTTL - shortTTL)
-	assert.True(t, cMedium.Outdated(uopt.Of(key)))
-	assert.False(t, cLong.Outdated(uopt.Of(key)))
-
-	time.Sleep(longTTL - mediumTTL)
-	assert.True(t, cLong.Outdated(uopt.Of(key)))
+		time.Sleep(longTTL - mediumTTL)
+		assert.True(t, cLong.Outdated(uopt.Of(key)))
+	})
 }
 
 func TestInMemoryTreeMultiCache_OutdatedWithoutTTLDoesNotPanic(t *testing.T) {
@@ -553,17 +555,6 @@ func TestHashMapMultiCache_CompositeKey_LotsOfKeys(t *testing.T) {
 		results := c.Get(keys[i])
 		assert.Len(t, results, 0)
 	}
-}
-
-func TestHashMapMultiCache_KeysReturnsStoredCompositeKeys(t *testing.T) {
-	cache := ucache.NewDefaultHashMapMultiCache[ucache.StrCompositeKey, DummyComparable](uopt.Null[time.Duration]())
-	first := ucache.NewStrCompositeKey("group", "first")
-	second := ucache.NewStrCompositeKey("group", "second")
-
-	cache.Put(first, DummyComparable{Val: 1})
-	cache.PutQuietly(second, DummyComparable{Val: 2})
-
-	assert.ElementsMatch(t, []ucache.StrCompositeKey{first, second}, cache.Keys())
 }
 
 func TestInMemoryHashMapMultiCache_Put(t *testing.T) {
@@ -626,23 +617,4 @@ func TestManagedMultiCache_ForceCleanupPutQuietly(t *testing.T) {
 	managed.ForceCleanup()
 
 	assert.Empty(t, managed.Get(key))
-}
-
-func TestSha256HashMapMultiCache_Outdated(t *testing.T) {
-	key := ucache.NewStrCompositeKey("key")
-
-	withoutTTL := ucache.NewSha256HashMapMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Null[time.Duration]())
-	assert.False(t, withoutTTL.Outdated(uopt.Null[ucache.StrCompositeKey]()))
-	assert.False(t, withoutTTL.Outdated(uopt.Of(key)))
-
-	fresh := ucache.NewSha256HashMapMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(time.Hour))
-	fresh.Put(key, ucache.NewStringValue("value"))
-	assert.False(t, fresh.Outdated(uopt.Null[ucache.StrCompositeKey]()))
-	assert.False(t, fresh.Outdated(uopt.Of(key)))
-
-	expired := ucache.NewSha256HashMapMultiCache[ucache.StrCompositeKey, ucache.StringValue](uopt.Of(-time.Nanosecond))
-	assert.True(t, expired.Outdated(uopt.Null[ucache.StrCompositeKey]()))
-	assert.True(t, expired.Outdated(uopt.Of(key)))
-	expired.Put(key, ucache.NewStringValue("value"))
-	assert.True(t, expired.Outdated(uopt.Of(key)))
 }

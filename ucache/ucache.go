@@ -6,6 +6,7 @@
 package ucache
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -348,9 +349,7 @@ func (c *InMemoryHashMapCache[K, T]) removeChangedKey(key K) {
 	keys := c.changes[hash]
 	for i := range keys {
 		if keys[i].Equals(key) {
-			var zero K
-			keys[i] = zero
-			keys = append(keys[:i], keys[i+1:]...)
+			keys = slices.Delete(keys, i, i+1)
 			break
 		}
 	}
@@ -366,9 +365,7 @@ func (c *InMemoryHashMapCache[K, T]) removeLastUpdatedKey(key K) {
 	keys := c.lastUpdatedKeys[hash]
 	for i := range keys {
 		if keys[i].key.Equals(key) {
-			var zero keyContainer[K]
-			keys[i] = zero
-			keys = append(keys[:i], keys[i+1:]...)
+			keys = slices.Delete(keys, i, i+1)
 			break
 		}
 	}
@@ -415,9 +412,7 @@ func (c *InMemoryHashMapCache[K, T]) dropKey(key K) {
 	values := c.values[hash]
 	for i := range values {
 		if values[i].key.Equals(key) {
-			var zero hashValueContainer[K, T]
-			values[i] = zero
-			values = append(values[:i], values[i+1:]...)
+			values = slices.Delete(values, i, i+1)
 			break
 		}
 	}
@@ -432,25 +427,49 @@ func (c *InMemoryHashMapCache[K, T]) dropKey(key K) {
 // It supports optional TTL for entries and ensures concurrency-safe operations.
 // It is very similiar to InMemoryHashMapCache by behaviour, and the only difference is a key type constraint.
 type InMemoryComparableMapCache[K comparable, T any] struct {
-	values          sync.Map
-	changes         sync.Map
-	lastUpdatedKeys sync.Map
-	ttlNanos        atomic.Int64
+	values   sync.Map
+	changes  sync.Map
+	ttlNanos atomic.Int64
 
-	bufferOnce      sync.Once
-	bufferStarted   atomic.Bool
-	bufferClosed    atomic.Bool
+	// entryMtx coordinates expiration and writes. Readers load value and TTL together.
+	entryMtx sync.RWMutex
+	// bufferedKeys holds a reservation for each admitted key. A nonzero sequence
+	// identifies its latest queued write, and zero identifies a committed key.
+	bufferedKeys map[K]bufferedComparableMapReservation
+
+	bufferClosed    bool
 	bufferQueue     chan bufferedComparableMapEntry[K, T]
 	bufferQueueSize int
 	bufferWorkers   int
 	bufferedMaxKeys int64
-	bufferedKeys    sync.Map
-	bufferedKeyLen  atomic.Int64
-	bufferedSeq     atomic.Uint64
-	bufferedLatest  sync.Map
+	bufferedSeq     uint64
 	bufferWG        sync.WaitGroup
 	bufferWorkersWG sync.WaitGroup
 	bufferAddMtx    sync.Mutex
+}
+
+type comparableMapCacheValue[T any] struct {
+	value     T
+	expiresAt time.Time
+}
+
+func (entry comparableMapCacheValue[T]) expired() bool {
+	return !entry.expiresAt.IsZero() && time.Now().After(entry.expiresAt)
+}
+
+func (entry comparableMapCacheValue[T]) storedValue() any {
+	if entry.expiresAt.IsZero() {
+		return entry.value
+	}
+	return entry
+}
+
+func readComparableMapCacheValue[T any](raw any) comparableMapCacheValue[T] {
+	if entry, ok := raw.(comparableMapCacheValue[T]); ok {
+		return entry
+	}
+	value, _ := raw.(T)
+	return comparableMapCacheValue[T]{value: value}
 }
 
 const (
@@ -471,8 +490,12 @@ type InMemoryComparableMapCacheOptions struct {
 }
 
 type bufferedComparableMapEntry[K comparable, T any] struct {
-	key          K
-	value        T
+	key   K
+	value T
+	seq   uint64
+}
+
+type bufferedComparableMapReservation struct {
 	seq          uint64
 	trackChanges bool
 }
@@ -523,19 +546,24 @@ func normalizeComparableMapCacheBufferedMaxKeys(maxKeys int64) int64 {
 }
 
 func (c *InMemoryComparableMapCache[K, T]) SetTTL(ttl uopt.Opt[time.Duration]) {
-	if ttl.Present() {
-		t := ttl.OrElse(0)
-		if t > 0 {
-			c.ttlNanos.Store(int64(t))
-			c.touchExisting(time.Now().UnixNano())
-			return
-		}
+	c.entryMtx.Lock()
+	defer c.entryMtx.Unlock()
+
+	t := max(ttl.OrElse(0), 0)
+	if t == 0 && c.ttlNanos.Load() == 0 {
+		return
 	}
-	c.ttlNanos.Store(0)
-	c.lastUpdatedKeys.Range(func(key, _ any) bool {
-		c.lastUpdatedKeys.Delete(key)
+	var expiresAt time.Time
+	if t > 0 {
+		expiresAt = time.Now().Add(t)
+	}
+	c.values.Range(func(key, raw any) bool {
+		entry := readComparableMapCacheValue[T](raw)
+		entry.expiresAt = expiresAt
+		c.values.Store(key, entry.storedValue())
 		return true
 	})
+	c.ttlNanos.Store(int64(t))
 }
 
 func (c *InMemoryComparableMapCache[K, T]) ttl() time.Duration {
@@ -547,42 +575,12 @@ func (c *InMemoryComparableMapCache[K, T]) ttl() time.Duration {
 	return time.Duration(nanos)
 }
 
-func (c *InMemoryComparableMapCache[K, T]) touch(key K) {
-	if c.ttlNanos.Load() > 0 {
-		c.lastUpdatedKeys.Store(key, time.Now().UnixNano())
-	}
-}
-
-func (c *InMemoryComparableMapCache[K, T]) touchExisting(now int64) {
-	c.values.Range(func(key, _ any) bool {
-		c.lastUpdatedKeys.Store(key, now)
-		return true
-	})
-}
-
-func loadSyncMapValue[K comparable, T any](m *sync.Map, key K) (T, bool) {
-	raw, ok := m.Load(key)
-	if !ok {
-		var zero T
-		return zero, false
-	}
-
-	value, ok := raw.(T)
-	if !ok {
-		var zero T
-		return zero, false
-	}
-
-	return value, true
-}
-
 func rangeSyncMapKeys[K comparable](m *sync.Map) []K {
 	result := make([]K, 0)
 	m.Range(func(key, _ any) bool {
-		typedKey, ok := key.(K)
-		if ok {
-			result = append(result, typedKey)
-		}
+		// A nil interface is a valid map key but does not pass a type assertion.
+		typedKey, _ := key.(K)
+		result = append(result, typedKey)
 		return true
 	})
 
@@ -592,9 +590,12 @@ func rangeSyncMapKeys[K comparable](m *sync.Map) []K {
 // Set updates the cache value for the provided key. If the key already exists,
 // its previous value is replaced with the new value. The operation is thread-safe.
 func (c *InMemoryComparableMapCache[K, T]) Set(key K, value T) {
-	c.values.Store(key, value)
-	c.changes.Store(key, struct{}{})
-	c.touch(key)
+	if key != key {
+		return
+	}
+	c.entryMtx.RLock()
+	c.storeValue(key, value, true)
+	c.entryMtx.RUnlock()
 }
 
 func (c *InMemoryComparableMapCache[K, T]) setBuffered(key K, value T) bool {
@@ -604,8 +605,23 @@ func (c *InMemoryComparableMapCache[K, T]) setBuffered(key K, value T) bool {
 // SetQuietly adds a value to the cache for the provided key without altering the change history.
 // This method is thread-safe and optimized for performance when change tracking is unnecessary.
 func (c *InMemoryComparableMapCache[K, T]) SetQuietly(key K, value T) {
-	c.values.Store(key, value)
-	c.touch(key)
+	if key != key {
+		return
+	}
+	c.entryMtx.RLock()
+	c.storeValue(key, value, false)
+	c.entryMtx.RUnlock()
+}
+
+func (c *InMemoryComparableMapCache[K, T]) storeValue(key K, value T, trackChanges bool) {
+	entry := comparableMapCacheValue[T]{value: value}
+	if ttl := c.ttl(); ttl > 0 {
+		entry.expiresAt = time.Now().Add(ttl)
+	}
+	c.values.Store(key, entry.storedValue())
+	if trackChanges {
+		c.changes.Store(key, struct{}{})
+	}
 }
 
 func (c *InMemoryComparableMapCache[K, T]) setQuietlyBuffered(key K, value T) bool {
@@ -613,127 +629,79 @@ func (c *InMemoryComparableMapCache[K, T]) setQuietlyBuffered(key K, value T) bo
 }
 
 func (c *InMemoryComparableMapCache[K, T]) enqueueBuffered(key K, value T, trackChanges bool) bool {
+	// A non-reflexive key cannot be looked up, expired or released by a worker.
+	if key != key {
+		return false
+	}
 	c.bufferAddMtx.Lock()
 	defer c.bufferAddMtx.Unlock()
 
-	if c.bufferClosed.Load() {
+	if c.bufferClosed {
 		return false
 	}
 
-	if !c.admitBufferedKey(key) {
+	c.entryMtx.Lock()
+	pending, reserved := c.bufferedKeys[key]
+	if !reserved && c.bufferedMaxKeys > 0 && int64(len(c.bufferedKeys)) >= c.bufferedMaxKeys {
+		c.entryMtx.Unlock()
 		return false
 	}
+	if c.bufferedKeys == nil {
+		c.bufferedKeys = make(map[K]bufferedComparableMapReservation)
+	}
+	c.bufferedSeq++
+	seq := c.bufferedSeq
+	c.bufferedKeys[key] = bufferedComparableMapReservation{
+		seq:          seq,
+		trackChanges: pending.trackChanges || trackChanges,
+	}
+	// A full queue needs workers to make progress while the producer waits.
+	c.entryMtx.Unlock()
 
-	c.startBuffer()
+	if c.bufferQueue == nil {
+		c.startBuffer()
+	}
 
-	seq := c.bufferedSeq.Add(1)
-	c.bufferedLatest.Store(key, seq)
 	c.bufferWG.Add(1)
 	c.bufferQueue <- bufferedComparableMapEntry[K, T]{
-		key:          key,
-		value:        value,
-		seq:          seq,
-		trackChanges: trackChanges,
+		key:   key,
+		value: value,
+		seq:   seq,
 	}
 
 	return true
 }
 
-func (c *InMemoryComparableMapCache[K, T]) admitBufferedKey(key K) bool {
-	if c.bufferedMaxKeys <= 0 {
-		return true
-	}
-
-	if _, exists := c.bufferedKeys.Load(key); exists {
-		return true
-	}
-
-	for {
-		current := c.bufferedKeyLen.Load()
-		if current >= c.bufferedMaxKeys {
-			return false
-		}
-		if c.bufferedKeyLen.CompareAndSwap(current, current+1) {
-			if _, loaded := c.bufferedKeys.LoadOrStore(key, struct{}{}); loaded {
-				c.bufferedKeyLen.Add(-1)
-			}
-			return true
-		}
-	}
-}
-
-func (c *InMemoryComparableMapCache[K, T]) releaseBufferedKey(key K) {
-	if c.bufferedMaxKeys <= 0 {
-		return
-	}
-	if _, loaded := c.bufferedKeys.LoadAndDelete(key); loaded {
-		c.bufferedKeyLen.Add(-1)
-	}
-}
-
-func (c *InMemoryComparableMapCache[K, T]) clearBufferedKeys() {
-	c.bufferedLatest.Range(func(key, _ any) bool {
-		c.bufferedLatest.Delete(key)
-		return true
-	})
-
-	if c.bufferedMaxKeys <= 0 {
-		return
-	}
-	c.bufferedKeys.Range(func(key, _ any) bool {
-		c.bufferedKeys.Delete(key)
-		return true
-	})
-	c.bufferedKeyLen.Store(0)
-}
-
 func (c *InMemoryComparableMapCache[K, T]) startBuffer() {
-	c.bufferOnce.Do(func() {
-		c.bufferQueueSize = normalizeComparableMapCacheBufferedQueueSize(c.bufferQueueSize)
-		c.bufferWorkers = normalizeComparableMapCacheBufferedWorkers(c.bufferWorkers)
-		c.bufferQueue = make(chan bufferedComparableMapEntry[K, T], c.bufferQueueSize)
+	c.bufferQueueSize = normalizeComparableMapCacheBufferedQueueSize(c.bufferQueueSize)
+	c.bufferWorkers = normalizeComparableMapCacheBufferedWorkers(c.bufferWorkers)
+	c.bufferQueue = make(chan bufferedComparableMapEntry[K, T], c.bufferQueueSize)
 
-		for i := 0; i < c.bufferWorkers; i++ {
-			c.bufferWorkersWG.Add(1)
-			go c.bufferWorker()
-		}
-
-		c.bufferStarted.Store(true)
-	})
+	for i := 0; i < c.bufferWorkers; i++ {
+		c.bufferWorkersWG.Add(1)
+		go c.bufferWorker(c.bufferQueue)
+	}
 }
 
-func (c *InMemoryComparableMapCache[K, T]) bufferWorker() {
+func (c *InMemoryComparableMapCache[K, T]) bufferWorker(queue <-chan bufferedComparableMapEntry[K, T]) {
 	defer c.bufferWorkersWG.Done()
 
-	for entry := range c.bufferQueue {
-		if !c.latestBufferedEntry(entry) {
-			c.bufferWG.Done()
-			continue
+	for entry := range queue {
+		c.entryMtx.Lock()
+		if reservation, ok := c.bufferedKeys[entry.key]; ok && reservation.seq == entry.seq {
+			c.storeValue(entry.key, entry.value, reservation.trackChanges)
+			if c.bufferedMaxKeys > 0 {
+				c.bufferedKeys[entry.key] = bufferedComparableMapReservation{}
+			} else {
+				delete(c.bufferedKeys, entry.key)
+			}
 		}
-
-		c.values.Store(entry.key, entry.value)
-		if entry.trackChanges {
-			c.changes.Store(entry.key, struct{}{})
-		}
-		c.touch(entry.key)
+		c.entryMtx.Unlock()
 		c.bufferWG.Done()
 	}
 }
 
-func (c *InMemoryComparableMapCache[K, T]) latestBufferedEntry(entry bufferedComparableMapEntry[K, T]) bool {
-	raw, exists := c.bufferedLatest.Load(entry.key)
-	if !exists {
-		return false
-	}
-	seq, ok := raw.(uint64)
-	return ok && seq == entry.seq
-}
-
 func (c *InMemoryComparableMapCache[K, T]) waitBuffered() {
-	if !c.bufferStarted.Load() {
-		return
-	}
-
 	c.bufferAddMtx.Lock()
 	c.bufferWG.Wait()
 	c.bufferAddMtx.Unlock()
@@ -741,15 +709,18 @@ func (c *InMemoryComparableMapCache[K, T]) waitBuffered() {
 
 func (c *InMemoryComparableMapCache[K, T]) closeBuffered() {
 	c.bufferAddMtx.Lock()
-	if !c.bufferClosed.Swap(true) {
-		if c.bufferStarted.Load() {
-			c.bufferWG.Wait()
-			close(c.bufferQueue)
-		}
-	}
-	c.bufferAddMtx.Unlock()
+	defer c.bufferAddMtx.Unlock()
 
-	c.bufferWorkersWG.Wait()
+	c.bufferClosed = true
+	if c.bufferQueue != nil {
+		c.bufferWG.Wait()
+		close(c.bufferQueue)
+		c.bufferWorkersWG.Wait()
+		c.bufferQueue = nil
+		c.entryMtx.Lock()
+		c.bufferedKeys = nil
+		c.entryMtx.Unlock()
+	}
 }
 
 // Get retrieves the value associated with the provided key from the cache.
@@ -764,110 +735,106 @@ func (c *InMemoryComparableMapCache[K, T]) Get(key K) (*T, bool) {
 }
 
 func (c *InMemoryComparableMapCache[K, T]) GetValue(key K) (T, bool) {
-	if c.ttlNanos.Load() > 0 && c.outdatedKey(key) {
-		c.deleteKey(key)
-		var zero T
-		return zero, false
+	entry, ok := c.loadValue(key)
+	if ok && entry.expired() {
+		c.entryMtx.Lock()
+		entry, ok = c.loadValue(key)
+		if ok && entry.expired() {
+			c.deleteExpiredValue(key)
+			entry, ok = comparableMapCacheValue[T]{}, false
+		}
+		c.entryMtx.Unlock()
 	}
-
-	return loadSyncMapValue[K, T](&c.values, key)
+	return entry.value, ok && any(entry.value) != nil
 }
 
-func (c *InMemoryComparableMapCache[K, T]) outdatedKey(key K) bool {
-	ttl := c.ttl()
-	if ttl <= 0 {
-		return false
-	}
-	raw, exists := c.lastUpdatedKeys.Load(key)
-	if !exists {
-		return true
-	}
-	lastUpdated, ok := raw.(int64)
-	if !ok {
-		return true
-	}
-
-	return time.Since(time.Unix(0, lastUpdated)) > ttl
+func (c *InMemoryComparableMapCache[K, T]) loadValue(key K) (comparableMapCacheValue[T], bool) {
+	raw, ok := c.values.Load(key)
+	return readComparableMapCacheValue[T](raw), ok
 }
 
 // Changes returns a slice of keys that have been modified in the cache since the last call to Changes.
 // This method is thread-safe.
 func (c *InMemoryComparableMapCache[K, T]) Changes() []K {
+	c.entryMtx.Lock()
+	defer c.entryMtx.Unlock()
 	return rangeSyncMapKeys[K](&c.changes)
 }
 
 func (c *InMemoryComparableMapCache[K, T]) Keys() []K {
+	c.entryMtx.Lock()
+	defer c.entryMtx.Unlock()
 	return rangeSyncMapKeys[K](&c.values)
 }
 
 // Drop completely clears the cache, removing all entries. The operation is thread-safe.
 func (c *InMemoryComparableMapCache[K, T]) Drop() {
-	c.waitBuffered()
-	c.clearBufferedKeys()
+	c.bufferAddMtx.Lock()
+	defer c.bufferAddMtx.Unlock()
+	c.bufferWG.Wait()
 
-	c.values.Range(func(key, _ any) bool {
-		c.values.Delete(key)
-		return true
-	})
-	c.changes.Range(func(key, _ any) bool {
-		c.changes.Delete(key)
-		return true
-	})
-	c.lastUpdatedKeys.Range(func(key, _ any) bool {
-		c.lastUpdatedKeys.Delete(key)
-		return true
-	})
+	c.entryMtx.Lock()
+	defer c.entryMtx.Unlock()
+	c.values.Clear()
+	c.changes.Clear()
+	c.bufferedKeys = nil
 }
 
 // DropKey removes the value associated with the provided key from the cache.
 // The operation is thread-safe.
 func (c *InMemoryComparableMapCache[K, T]) DropKey(key K) {
-	c.waitBuffered()
-	c.deleteKey(key)
-}
+	c.bufferAddMtx.Lock()
+	defer c.bufferAddMtx.Unlock()
+	c.bufferWG.Wait()
 
-func (c *InMemoryComparableMapCache[K, T]) deleteKey(key K) {
+	c.entryMtx.Lock()
+	defer c.entryMtx.Unlock()
 	c.values.Delete(key)
 	c.changes.Delete(key)
-	c.lastUpdatedKeys.Delete(key)
-	c.bufferedLatest.Delete(key)
-	c.releaseBufferedKey(key)
+	delete(c.bufferedKeys, key)
+}
+
+func (c *InMemoryComparableMapCache[K, T]) deleteExpiredValue(key K) {
+	c.values.Delete(key)
+	c.changes.Delete(key)
+	if c.bufferedKeys[key].seq == 0 {
+		delete(c.bufferedKeys, key)
+	}
 }
 
 // Outdated checks if the provided key is outdated based on the set TTL (time-to-live).
 // Returns true if outdated, false otherwise.
 // If no TTL is set, it returns false. If TTL is set and the key does not exist, it returns true.
 func (c *InMemoryComparableMapCache[K, T]) Outdated(key uopt.Opt[K]) bool {
-	if c.ttlNanos.Load() <= 0 {
-		return false
-	}
-
 	if k := key.Get(); k != nil {
-		return c.outdatedKey(*k)
+		entry, ok := c.loadValue(*k)
+		if ok {
+			return entry.expired()
+		}
+		return c.ttlNanos.Load() > 0
 	}
 
 	return false
 }
 
 func (c *InMemoryComparableMapCache[K, T]) RemoveOutdated() int {
-	ttl := c.ttl()
-	if ttl <= 0 {
+	if c.ttlNanos.Load() <= 0 {
 		return 0
 	}
 
 	removed := 0
-	c.lastUpdatedKeys.Range(func(key, value any) bool {
-		lastUpdated, ok := value.(int64)
-		if !ok || time.Since(time.Unix(0, lastUpdated)) > ttl {
-			c.values.Delete(key)
-			c.changes.Delete(key)
-			c.lastUpdatedKeys.Delete(key)
-			c.bufferedLatest.Delete(key)
-			if typedKey, typed := key.(K); typed {
-				c.releaseBufferedKey(typedKey)
-			}
+	c.values.Range(func(rawKey, rawValue any) bool {
+		if !readComparableMapCacheValue[T](rawValue).expired() {
+			return true
+		}
+		key, _ := rawKey.(K)
+		c.entryMtx.Lock()
+		entry, ok := c.loadValue(key)
+		if ok && entry.expired() {
+			c.deleteExpiredValue(key)
 			removed++
 		}
+		c.entryMtx.Unlock()
 		return true
 	})
 
