@@ -75,3 +75,31 @@ func TestQueuePollContextCancellation(t *testing.T) {
 
 	assert.False(t, q.PollContext(ctx).Present())
 }
+
+func TestFIFOQueuesReleaseBackingSliceWhenEmpty(t *testing.T) {
+	t.Run("FIFO", func(t *testing.T) {
+		q := NewFIFOQueue(1, 2)
+
+		assert.Equal(t, []int{1}, q.Drain(1))
+		assert.Equal(t, 2, q.Fetch().OrElse(-1))
+		assert.Nil(t, q.queue)
+
+		q.Queue(3)
+		assert.Equal(t, []int{3}, q.Drain())
+		assert.Nil(t, q.queue)
+	})
+
+	t.Run("priority", func(t *testing.T) {
+		q := NewPriorityQueue[int]()
+		q.Queue(1, 1)
+		q.Queue(2, 2)
+
+		assert.Equal(t, []int{2}, q.Drain(1))
+		assert.Equal(t, 1, q.Fetch().OrElse(-1))
+		assert.Nil(t, q.queue.e)
+
+		q.Queue(3, 3)
+		assert.Equal(t, []int{3}, q.Drain())
+		assert.Nil(t, q.queue.e)
+	})
+}

@@ -204,9 +204,13 @@ func (pq *prioritizedQueue[T]) Pop() any {
 	}
 
 	item := old[n-1]
-	old[n-1] = nil  // avoid memory leak
-	item.index = -1 // for safety
-	pq.e = old[:n-1]
+	item.index = -1
+	if n == 1 {
+		pq.e = nil
+	} else {
+		old[n-1] = nil
+		pq.e = old[:n-1]
+	}
 
 	return item
 }

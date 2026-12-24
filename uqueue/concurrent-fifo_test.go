@@ -7,6 +7,7 @@ package uqueue
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,4 +131,74 @@ func TestConcurrentFIFOQueuePollWaitsForQueuedItem(t *testing.T) {
 	}, time.Second, time.Millisecond)
 	assert.Equal(t, 42, <-result)
 	assert.EqualValues(t, 0, q.Len())
+}
+
+func TestConcurrentFIFOQueueMixedOperations(t *testing.T) {
+	const workers, count = 4, 10000
+	q := NewConcurrentFIFOQueueImpl[int]()
+	start := make(chan struct{})
+	var wrapped, invalidPeek, invalidFetch atomic.Bool
+	seen := make([]atomic.Int32, workers*count)
+	record := func(item int) {
+		if item <= 0 || item > len(seen) {
+			invalidFetch.Store(true)
+			return
+		}
+		seen[item-1].Add(1)
+	}
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Go(func() {
+			<-start
+			for i := 1; i <= count; i++ {
+				q.Queue(worker*count + i)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			for range count {
+				if item := q.Fetch(); item.Present() {
+					record(item.Def())
+				}
+				if q.Len() > workers*count {
+					wrapped.Store(true)
+				}
+				for _, item := range q.Drain(1) {
+					record(item)
+				}
+				if item := q.Peek(); item.Present() && item.Def() == 0 {
+					invalidPeek.Store(true)
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, item := range q.Drain() {
+		record(item)
+	}
+
+	assert.False(t, wrapped.Load(), "length exceeded total number of enqueues")
+	assert.False(t, invalidPeek.Load(), "peek returned a cleared payload")
+	assert.False(t, invalidFetch.Load(), "fetch or drain returned an invalid payload")
+	for i := range seen {
+		require.EqualValues(t, 1, seen[i].Load(), "item %d", i+1)
+	}
+	assert.True(t, q.Empty())
+	assert.Zero(t, q.Len())
+}
+
+func TestConcurrentFIFOQueueClearedSentinel(t *testing.T) {
+	q := NewConcurrentFIFOQueueImpl[*int]()
+	q.Queue(new(int))
+	q.Clear()
+
+	head := q.head.Load()
+	require.Same(t, head, q.tail.Load())
+	assert.Nil(t, head.value.Load())
+
+	q.Queue(nil)
+	item := q.Fetch()
+	require.True(t, item.Present())
+	assert.Nil(t, item.Def())
 }

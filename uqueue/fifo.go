@@ -54,10 +54,12 @@ func (q *FIFOQueueImpl[T]) Fetch() uopt.Opt[T] {
 	}
 
 	first := q.queue[0]
-	var zero T
-	q.queue[0] = zero
-	q.queue = q.queue[1:]
-	if len(q.queue) > 0 {
+	if len(q.queue) == 1 {
+		q.queue = nil
+	} else {
+		var zero T
+		q.queue[0] = zero
+		q.queue = q.queue[1:]
 		defer q.notify()
 	}
 
@@ -113,12 +115,11 @@ func (q *FIFOQueueImpl[T]) Drain(limit ...int) []T {
 	}
 
 	result := slices.Clone(q.queue[:n])
-	var zero T
-	for i := 0; i < n; i++ {
-		q.queue[i] = zero
-	}
-	q.queue = q.queue[n:]
-	if len(q.queue) > 0 {
+	if n == len(q.queue) {
+		q.queue = nil
+	} else {
+		clear(q.queue[:n])
+		q.queue = q.queue[n:]
 		defer q.notify()
 	}
 

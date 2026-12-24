@@ -14,7 +14,7 @@ import (
 )
 
 type node[T any] struct {
-	value T
+	value atomic.Pointer[T]
 	next  atomic.Pointer[node[T]]
 }
 
@@ -38,7 +38,10 @@ func NewConcurrentFIFOQueueImpl[T any]() *ConcurrentFIFOQueueImpl[T] {
 // Queue queues an item in the finite time. This operation is thread-safe yet is not "synchronized" by its nature.
 // Implementation uses Michael-Scott CAS implementation.
 func (q *ConcurrentFIFOQueueImpl[T]) Queue(t T) {
-	newNode := &node[T]{value: t}
+	newNode := &node[T]{}
+	newNode.value.Store(&t)
+	// Count the item before another goroutine can unlink it.
+	q.l.Add(1)
 	for {
 		tail := load[T](&q.tail)
 		next := load[T](&tail.next)
@@ -53,13 +56,15 @@ func (q *ConcurrentFIFOQueueImpl[T]) Queue(t T) {
 		}
 	}
 
-	q.l.Add(1)
-
 	q.notify()
 }
 
 // Fetch fetches item in the finite time.
 func (q *ConcurrentFIFOQueueImpl[T]) Fetch() uopt.Opt[T] {
+	return uopt.OfNullable(q.fetch())
+}
+
+func (q *ConcurrentFIFOQueueImpl[T]) fetch() *T {
 	for {
 		head := load[T](&q.head)
 		tail := load[T](&q.tail)
@@ -67,17 +72,16 @@ func (q *ConcurrentFIFOQueueImpl[T]) Fetch() uopt.Opt[T] {
 		if head == load[T](&q.head) {
 			if head == tail {
 				if next == nil {
-					return uopt.Null[T]()
+					return nil
 				}
 				cas[T](&q.tail, tail, next)
-			} else {
-				value := next.value
-				if cas[T](&q.head, head, next) {
-					if q.l.Add(^uint64(0)) > 0 {
-						q.notify()
-					}
-					return uopt.Of(value)
+			} else if cas[T](&q.head, head, next) {
+				// The new sentinel must release the value even when the queue stays empty.
+				value := next.value.Swap(nil)
+				if q.l.Add(^uint64(0)) > 0 {
+					q.notify()
 				}
+				return value
 			}
 		}
 	}
@@ -110,45 +114,54 @@ func (q *ConcurrentFIFOQueueImpl[T]) PollContext(ctx context.Context) uopt.Opt[T
 }
 
 func (q *ConcurrentFIFOQueueImpl[T]) Peek() uopt.Opt[T] {
-	head := load[T](&q.head)
-	next := load[T](&head.next)
-	if next == nil {
-		return uopt.Null[T]()
+	for {
+		head := load[T](&q.head)
+		next := load[T](&head.next)
+		if next == nil {
+			return uopt.Null[T]()
+		}
+		if value := next.value.Load(); value != nil {
+			return uopt.Of(*value)
+		}
+		// Another goroutine already consumed this node. Retry with the current head.
 	}
-
-	return uopt.Of(next.value)
 }
 
 func (q *ConcurrentFIFOQueueImpl[T]) Drain(limit ...int) []T {
-	n := int(q.Len()) // #nosec G115 -- a queue cannot contain more than the platform's addressable element count
-	if len(limit) > 0 && limit[0] >= 0 && limit[0] < n {
-		n = limit[0]
+	n := q.Len()
+	if len(limit) > 0 {
+		maxItems := limit[0]
+		if maxItems >= 0 {
+			n = min(n, uint64(maxItems))
+		}
 	}
 	if n == 0 {
 		return []T{}
 	}
 
 	result := make([]T, 0, n)
-	for len(result) < n {
-		value := q.Fetch()
-		if !value.Present() {
+	for uint64(len(result)) < n {
+		value := q.fetch()
+		if value == nil {
 			break
 		}
-		result = append(result, value.OrElse(*new(T)))
+		result = append(result, *value)
 	}
 
 	return result
 }
 
 func (q *ConcurrentFIFOQueueImpl[T]) Clear() {
-	for q.Fetch().Present() {
+	for q.fetch() != nil {
 	}
 }
 
 func (q *ConcurrentFIFOQueueImpl[T]) Empty() bool {
-	return q.Len() == 0
+	head := q.head.Load()
+	return head == nil || head.next.Load() == nil
 }
 
+// Len returns the number of queued items. It can include enqueues and dequeues still in progress.
 func (q *ConcurrentFIFOQueueImpl[T]) Len() uint64 {
 	return q.l.Load()
 }
