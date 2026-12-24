@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -233,6 +234,10 @@ func (o *Opt[T]) Set(v *T) {
 }
 
 // GetAs retrieves the value within the Opt after applying a mapping function.
+// It panics when the optional is empty.
+//
+// Deprecated: use o.Map(mapping).OrElse(fallback) or
+// o.Map(mapping).OrElseGet(fallback) for a typed result and explicit empty-value handling.
 func (o Opt[T]) GetAs(mapping func(t T) any) any {
 	return mapping(*o.v)
 }
@@ -272,6 +277,10 @@ func (o Opt[T]) Value() (driver.Value, error) {
 }
 
 // Scan implements the sql.Scanner interface for the Opt type, reading a SQL value into the Opt.
+// Numeric conversions reject values outside the target type's range. Floating-point
+// values must be finite and integral when scanned into an integer or time.Duration.
+// Conversion to floating-point types uses normal floating-point rounding.
+// Named scalar types are supported. On error, the previous optional value is preserved.
 func (o *Opt[T]) Scan(src interface{}) error {
 	if src == nil {
 		*o = Null[T]()
@@ -392,11 +401,13 @@ func scanSQLValue[T any](src any) (T, error) {
 	}
 
 	if target == reflect.TypeOf(time.Duration(0)) {
-		value, err := scanDuration(src)
-		if err != nil {
-			return zero, err
+		if _, ok := sqlText(src); ok {
+			value, err := scanDuration(src)
+			if err != nil {
+				return zero, err
+			}
+			return any(value).(T), nil
 		}
-		return any(value).(T), nil
 	}
 
 	if converted, ok, err := scanScalar[T](src, target); ok || err != nil {
@@ -426,6 +437,14 @@ func directConvert[T any](src any) (T, bool) {
 		resultValue.Set(source)
 		return result, true
 	}
+	// ConvertibleTo checks language-level convertibility, not value safety.
+	// Route numeric conversions through scanScalar for range and fractional checks.
+	switch target.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return zero, false
+	}
 	if source.Type().ConvertibleTo(target) {
 		resultValue.Set(source.Convert(target))
 		return result, true
@@ -446,7 +465,7 @@ func scanScalar[T any](src any, target reflect.Type) (T, bool, error) {
 		if !ok {
 			return zero, false, nil
 		}
-		return any(value).(T), true, nil
+		return reflect.ValueOf(value).Convert(target).Interface().(T), true, nil
 	case reflect.Bool:
 		value, ok := scalarBool(source)
 		if !ok {
@@ -535,7 +554,7 @@ func scalarInt(value reflect.Value) (int64, bool) {
 		return int64(uintValue), true
 	case reflect.Float32, reflect.Float64:
 		floatValue := value.Float()
-		if floatValue != floatValue || floatValue < -0x1p63 || floatValue >= 0x1p63 {
+		if floatValue != math.Trunc(floatValue) || floatValue < -0x1p63 || floatValue >= 0x1p63 {
 			return 0, false
 		}
 
@@ -558,7 +577,7 @@ func scalarUint(value reflect.Value) (uint64, bool) {
 		return value.Uint(), true
 	case reflect.Float32, reflect.Float64:
 		floatValue := value.Float()
-		if floatValue != floatValue || floatValue < 0 || floatValue >= 0x1p64 {
+		if floatValue != math.Trunc(floatValue) || floatValue < 0 || floatValue >= 0x1p64 {
 			return 0, false
 		}
 
@@ -585,7 +604,7 @@ func scanText[T any](text string, target reflect.Type, src any) (T, error) {
 	var zero T
 	switch target.Kind() {
 	case reflect.String:
-		return any(text).(T), nil
+		return reflect.ValueOf(text).Convert(target).Interface().(T), nil
 	case reflect.Bool:
 		value, err := parseSQLBool(text)
 		if err != nil {
@@ -837,12 +856,6 @@ func scanTime(src any) (time.Time, error) {
 }
 
 func scanDuration(src any) (time.Duration, error) {
-	switch value := src.(type) {
-	case int64:
-		return time.Duration(value), nil
-	case float64:
-		return time.Duration(value), nil
-	}
 	text, ok := sqlText(src)
 	if !ok {
 		return 0, fmt.Errorf("incompatible type for Opt[%T]: %T", time.Duration(0), src)

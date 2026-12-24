@@ -648,8 +648,49 @@ func (s *Stream[T]) CollectToMultiMap(mapper func(T) (any, any)) map[any][]any {
 }
 
 // CollectWith collects materialized stream values into any result type.
+// Use CollectSeq for collectors that can consume values without an intermediate slice.
 func (s *Stream[T]) CollectWith[R any](collector ResultCollector[T, R]) R {
 	return collector.Collect(s.Collect())
+}
+
+// CollectSeq passes the lazy sequence to collector without materializing it.
+// The collector controls traversal and may stop early. Replayability is the same
+// as s.Seq(); CollectSeq does not cache values or make a single-use source reusable.
+func (s *Stream[T]) CollectSeq[R any](collector func(iter.Seq[T]) R) R {
+	return collector(s.Seq())
+}
+
+// GroupBy groups values by key in one traversal without an intermediate slice.
+// Values within each group retain their encounter order.
+func (s *Stream[T]) GroupBy[K comparable](key func(T) K) map[K][]T {
+	result := make(map[K][]T)
+	for value := range s.Seq() {
+		k := key(value)
+		result[k] = append(result[k], value)
+	}
+
+	return result
+}
+
+// CountBy counts values by key in one traversal without storing the input values.
+func (s *Stream[T]) CountBy[K comparable](key func(T) K) map[K]int {
+	result := make(map[K]int)
+	for value := range s.Seq() {
+		result[key(value)]++
+	}
+
+	return result
+}
+
+// IndexBy indexes values by key in one traversal without an intermediate slice.
+// When keys repeat, the last value wins.
+func (s *Stream[T]) IndexBy[K comparable](key func(T) K) map[K]T {
+	result := make(map[K]T)
+	for value := range s.Seq() {
+		result[key(value)] = value
+	}
+
+	return result
 }
 
 // ToMap collects stream values into a typed map. Duplicate keys are overwritten.
@@ -782,7 +823,21 @@ func (s *TerminalStream[T]) CollectCopy() []T {
 }
 
 // CollectToMap collects terminal stream values into a multimap.
+//
+// Deprecated: use s.ToMultiMap(mapper) for a typed grouped map, or s.ToMap(mapper)
+// for a typed map where the last value for each key wins.
 func (s *TerminalStream[T]) CollectToMap(mapper func(T) (any, T)) map[any][]T {
+	return s.ToMultiMap(mapper)
+}
+
+// ToMap collects terminal stream values into a typed map. Duplicate keys are overwritten.
+func (s *TerminalStream[T]) ToMap[K comparable, R any](mapper func(T) (K, R)) map[K]R {
+	return uarray.ToMap(s.values, mapper)
+}
+
+// ToMultiMap collects terminal stream values into a typed grouped map.
+// Values within each group retain their encounter order.
+func (s *TerminalStream[T]) ToMultiMap[K comparable, R any](mapper func(T) (K, R)) map[K][]R {
 	return uarray.ToMultiMap(s.values, mapper)
 }
 

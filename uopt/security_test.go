@@ -51,7 +51,17 @@ func TestScalarUintPreservesValidConversions(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, uint64(42), value)
 
-	value, ok = scalarUint(reflect.ValueOf(float64(42.75)))
+	value, ok = scalarUint(reflect.ValueOf(float64(42)))
 	assert.True(t, ok)
 	assert.Equal(t, uint64(42), value)
+}
+
+func TestScalarIntegersRejectFractionalValues(t *testing.T) {
+	value, ok := scalarUint(reflect.ValueOf(42.75))
+	assert.False(t, ok)
+	assert.Zero(t, value)
+
+	signed, ok := scalarInt(reflect.ValueOf(-42.75))
+	assert.False(t, ok)
+	assert.Zero(t, signed)
 }

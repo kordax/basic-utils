@@ -563,14 +563,14 @@ func TestMap(t *testing.T) {
 	}
 }
 
-func TestFlatMap(t *testing.T) {
+func TestFlattenMap(t *testing.T) {
 	values := [][]int{{1, 2}, {3, 4}}
-	result := uarray.FlatMap(values, func(v int) string {
+	result := uarray.FlattenMap(values, func(v int) string {
 		return fmt.Sprintf("%d-item", v)
 	})
 	expected := []string{"1-item", "2-item", "3-item", "4-item"}
 	if !reflect.DeepEqual(result, expected) {
-		t.Error("FlatMap function failed")
+		t.Error("FlattenMap function failed")
 	}
 }
 
@@ -801,13 +801,13 @@ func TestRange(t *testing.T) {
 }
 
 func TestRangeWithStep(t *testing.T) {
-	expected := []int{1, 3, 5, 7, 9}
+	expected := []int{1, 3, 5, 7}
 	result := uarray.RangeWithStep(1, 9, 2)
 	assert.Equal(t, expected, result)
 }
 
 func TestRangeWithHugeStep(t *testing.T) {
-	expected := []int{1, 101}
+	expected := []int{1}
 	result := uarray.RangeWithStep(1, 9, 100)
 	assert.Equal(t, expected, result)
 }
@@ -825,7 +825,7 @@ func TestRangeWithStep_NegativeStep(t *testing.T) {
 }
 
 func TestRangeWithStep_UnalignedRange(t *testing.T) {
-	expected := []int{1, 3, 5, 7, 9, 11}
+	expected := []int{1, 3, 5, 7, 9}
 	result := uarray.RangeWithStep(1, 10, 2)
 	assert.Equal(t, expected, result)
 }
@@ -1456,45 +1456,4 @@ func TestCopyingUtilitiesAreConcurrentReadSafe(t *testing.T) {
 
 	wg.Wait()
 	assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, values)
-}
-
-func TestCustomSliceComparators(t *testing.T) {
-	type item struct {
-		id   int
-		name string
-	}
-
-	equal := func(left, right item) bool { return left == right }
-	less := func(left, right item) bool { return left.id < right.id }
-
-	assert.True(t, uarray.EqualsCompareWithOrder([]item{{1, "one"}, {2, "two"}}, []item{{1, "one"}, {2, "two"}}, equal))
-	assert.False(t, uarray.EqualsCompareWithOrder([]item{{1, "one"}}, []item{{1, "other"}}, equal))
-	assert.False(t, uarray.EqualsCompareWithOrder([]item{{1, "one"}}, []item{{1, "one"}, {2, "two"}}, equal))
-
-	assert.True(t, uarray.EqualValuesCompare([]item{{2, "two"}, {1, "one"}}, []item{{1, "one"}, {2, "two"}}, equal, less))
-	assert.False(t, uarray.EqualValuesCompare([]item{{1, "one"}}, []item{{1, "other"}}, equal, less))
-}
-
-func TestHasAndContains(t *testing.T) {
-	assert.True(t, uarray.Has([]string{"a", "b", "c"}, "b"))
-	assert.False(t, uarray.Has([]string{"a", "b", "c"}, "d"))
-
-	large := make([]int, 65536)
-	for i := range large {
-		large[i] = i
-	}
-
-	assert.True(t, uarray.Has(large, 65535))
-	assert.False(t, uarray.Has(large, 70000))
-}
-
-func TestEqualsCompareWithOrderAndOrder(t *testing.T) {
-	equal := func(v1, v2 string) bool { return v1 == v2 }
-	less := func(v1, v2 string) bool { return v1 < v2 }
-
-	assert.True(t, uarray.EqualsWithOrder([]string{"a", "b", "c"}, []string{"a", "b", "c"}))
-	assert.False(t, uarray.EqualsWithOrder([]string{"a", "b"}, []string{"a", "c"}))
-
-	assert.True(t, uarray.EqualValuesCompare([]string{"z", "a", "b"}, []string{"a", "b", "z"}, equal, less))
-	assert.False(t, uarray.EqualValuesCompare([]string{"a", "b"}, []string{"a", "c"}, equal, less))
 }

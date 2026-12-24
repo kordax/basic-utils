@@ -336,8 +336,21 @@ func Map[V, R any](values []V, m func(v V) R) []R {
 	return result
 }
 
-// FlatMap applies the Map method and the Flat method consequently.
-func FlatMap[V, R any](values [][]V, m func(v V) R) []R {
+// FlatMap maps each value to zero or more results and concatenates them in input order.
+// Nil and empty mapper results contribute no elements.
+// Code using the former [][]T input and func(T) R mapper should use FlattenMap.
+func FlatMap[T, R any](values []T, mapper func(T) []R) []R {
+	result := make([]R, 0, len(values))
+	for _, value := range values {
+		result = append(result, mapper(value)...)
+	}
+
+	return result
+}
+
+// FlattenMap flattens nested slices, then maps each element to a single result.
+// It preserves the behavior of FlatMap from before the API unification.
+func FlattenMap[V, R any](values [][]V, m func(v V) R) []R {
 	flatten := Flat(values)
 	result := make([]R, 0, len(flatten))
 	for _, v := range flatten {
@@ -733,20 +746,31 @@ func Range[T uconst.Integer](from, to T) []T {
 	return result
 }
 
-// RangeWithStep generates a slice of integers starting from 'from' up to and including 'to' with a specified step.
+// RangeWithStep returns ascending integers in [from, to) with a positive step.
+// Like Range, it excludes to. It returns an empty slice when from >= to and
+// panics when step <= 0 or the number of elements cannot fit in an int.
 func RangeWithStep(from, to, step int) []int {
 	if step <= 0 {
 		panic("RangeWithStep step must be a positive value")
 	}
-
-	size := (to-from)/step + 1
-	if (to-from)%step != 0 {
-		size++ // Adjust size if 'to' is not divisible by 'step'
+	if from >= to {
+		return []int{}
 	}
 
-	result := make([]int, size)
-	for i := 0; i < size; i++ {
-		result[i] = from + step*i
+	// Unsigned subtraction handles distances that overflow a signed int.
+	distance := uint(to) - uint(from)
+	size := (distance-1)/uint(step) + 1
+	if size > uint(^uint(0)>>1) {
+		panic("RangeWithStep has too many elements")
+	}
+
+	result := make([]int, int(size))
+	value := from
+	for i := range result {
+		result[i] = value
+		if i+1 < len(result) {
+			value += step
+		}
 	}
 
 	return result
