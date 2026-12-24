@@ -20,14 +20,12 @@ type Future[T any] interface {
 }
 
 // FutureImpl is an implementation of the Future interface.
-// It uses condition variables to allow waiting for the value or error to be set.
 type FutureImpl[T any] struct {
-	cond *sync.Cond
+	mtx  sync.Mutex
+	done chan struct{} // Closed after the result is published.
 
-	v         *T
-	err       error
-	completed bool
-
+	v   *T
+	err error
 	ctx context.Context
 }
 
@@ -36,80 +34,59 @@ func NewFuture[T any](ctx context.Context) *FutureImpl[T] {
 		ctx = context.Background()
 	}
 	return &FutureImpl[T]{
-		cond: sync.NewCond(&sync.Mutex{}),
+		done: make(chan struct{}),
 		ctx:  ctx,
 	}
 }
 
-// Wait blocks until the FutureImpl completes.
-// It then returns the value or error stored in the FutureImpl.
+// Wait returns the first settled result, including cancellation observed by a waiter.
 func (f *FutureImpl[T]) Wait() (*T, error) {
-	done := make(chan struct{})
+	select {
+	case <-f.done:
+		return f.v, f.err
+	default:
+	}
 
-	go func() {
-		select {
-		case <-f.ctx.Done():
-			f.cond.L.Lock()
-			defer f.cond.L.Unlock()
-			f.cond.Broadcast()
-		case <-done:
-		}
-	}()
-
-	f.cond.L.Lock()
-	defer f.cond.L.Unlock()
-	defer close(done)
-
-	for !f.completed {
-		if f.ctx.Err() != nil {
-			return nil, f.ctx.Err()
-		}
-		f.cond.Wait()
+	select {
+	case <-f.done:
+	case <-f.ctx.Done():
+		f.finish(nil, f.ctx.Err())
 	}
 
 	return f.v, f.err
 }
 
 // Complete sets the value for the FutureImpl and marks it as completed.
-// It then wakes up all goroutines waiting on the FutureImpl.
-// It returns false if the FutureImpl is already completed.
+// It returns false if a result was already settled.
 func (f *FutureImpl[T]) Complete(t *T) bool {
-	f.cond.L.Lock()
-	defer f.cond.L.Unlock()
-
-	if f.completed {
-		return false
-	}
-
-	f.v = t
-	f.completed = true
-	f.cond.Broadcast()
-
-	return true
+	return f.finish(t, nil)
 }
 
 // Fail sets an error for the FutureImpl and marks it as completed.
-// It then wakes up all goroutines waiting on the FutureImpl.
-// It returns false if the FutureImpl is already completed.
+// It returns false if a result was already settled.
 func (f *FutureImpl[T]) Fail(err error) bool {
-	f.cond.L.Lock()
-	defer f.cond.L.Unlock()
+	return f.finish(nil, err)
+}
 
-	if f.completed {
+func (f *FutureImpl[T]) finish(value *T, err error) bool {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+
+	select {
+	case <-f.done:
 		return false
+	default:
 	}
 
+	f.v = value
 	f.err = err
-	f.completed = true
-	f.cond.Broadcast()
-
+	close(f.done)
 	return true
 }
 
 // Cancel attempts to cancel the FutureImpl.
 // It sets an internal cancellation error and marks the FutureImpl as completed.
-// It then wakes up all goroutines waiting on the FutureImpl.
-// It returns false if the FutureImpl is already completed.
+// It returns whether this call published the result.
 func (f *FutureImpl[T]) Cancel() bool {
 	return f.Fail(context.Canceled)
 }

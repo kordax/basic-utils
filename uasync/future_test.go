@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -55,24 +56,30 @@ func TestFutureSimpleFailure(t *testing.T) {
 }
 
 func TestFutureTimeoutBeforeCompletion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	f := NewFuture[int](ctx)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		f := NewFuture[int](ctx)
 
-	go func() {
-		time.Sleep(15 * time.Second)
-		val := 100
-		f.Complete(&val)
-	}()
+		value, err := f.Wait()
+		assert.Nil(t, value)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
 
-	_, err := f.Wait()
-	require.Error(t, err)
+		lateValue := 100
+		assert.False(t, f.Complete(&lateValue))
+		value, err = f.Wait()
+		assert.Nil(t, value)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestFutureTimeoutAfterCompletion(t *testing.T) {
-	f := NewFuture[int](context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := NewFuture[int](ctx)
 	val := 123
-	f.Complete(&val)
+	require.True(t, f.Complete(&val))
+	cancel()
 
 	result, err := f.Wait()
 	if err != nil {
@@ -81,6 +88,19 @@ func TestFutureTimeoutAfterCompletion(t *testing.T) {
 	if *result != val {
 		t.Fatalf("Expected %d, got: %d", val, *result)
 	}
+}
+
+func TestFutureKeepsCompletionPublishedBeforeCancellationIsObserved(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := NewFuture[int](ctx)
+	cancel()
+
+	value := 123
+	require.True(t, f.Complete(&value))
+	result, err := f.Wait()
+	assert.Equal(t, &value, result)
+	assert.NoError(t, err)
 }
 
 func TestFutureConcurrentCompletionAndFailure(t *testing.T) {
@@ -173,51 +193,44 @@ func TestFutureConcurrency(t *testing.T) {
 	}
 }
 
-func TestDeadlockRisk(t *testing.T) {
+func TestFutureCompletionWakesAllWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFuture[int](context.Background())
+		const waiters = 8
+		var waiting sync.WaitGroup
+		value := 42
+		for range waiters {
+			waiting.Go(func() {
+				result, err := f.Wait()
+				assert.NoError(t, err)
+				assert.Equal(t, &value, result)
+			})
+		}
+
+		synctest.Wait()
+		assert.True(t, f.Complete(&value))
+		waiting.Wait()
+	})
+}
+
+func TestCompletedFutureWaitDoesNotAllocate(t *testing.T) {
 	f := NewFuture[int](context.Background())
-
-	// Channel to signal when the lock is obtained in the second goroutine
-	lockObtained := make(chan struct{})
-
-	// Goroutine that calls TimeWait with a long timeout
-	go func() {
+	require.True(t, f.Complete(nil))
+	assert.Zero(t, testing.AllocsPerRun(100, func() {
 		_, _ = f.Wait()
-	}()
-
-	// Small sleep to ensure the above goroutine starts first
-	time.Sleep(100 * time.Millisecond)
-
-	// Goroutine that tries to lock f.cond.L
-	go func() {
-		f.cond.L.Lock()
-		close(lockObtained)
-		f.cond.L.Unlock()
-	}()
-
-	// We wait up to 4 seconds for the lock to be obtained, which is less than the TimeWait timeout
-	select {
-	case <-lockObtained:
-		// Lock was obtained before the timeout, no deadlock
-	case <-time.After(1 * time.Second):
-		t.Fatal("Potential deadlock detected!")
-	}
+	}))
 }
 
 func TestFutureCancelBeforeCompletion(t *testing.T) {
 	f := NewFuture[int](context.Background())
-
-	// Launch a goroutine that tries to complete the future after a delay.
-	go func() {
-		time.Sleep(3 * time.Second)
-		val := 100
-		f.Complete(&val)
-	}()
 
 	// Cancel the future before it can complete.
 	canceled := f.Cancel()
 	if !canceled {
 		t.Fatal("Expected future to be canceled, but it wasn't")
 	}
+	val := 100
+	assert.False(t, f.Complete(&val))
 
 	// Check if the future returns the context.Canceled after being canceled.
 	_, err := f.Wait()

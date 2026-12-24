@@ -10,9 +10,11 @@ import (
 	"errors"
 	"math/rand"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kordax/basic-utils/v4/uasync"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,18 +124,19 @@ func TestAsyncTask_FailAfterRetries(t *testing.T) {
 }
 
 func TestAsyncTask_TimeoutBeforeCompletion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	task := uasync.NewAsyncTask(ctx, func(ctx context.Context) (*int, error) {
-		time.Sleep(15 * time.Second)
-		val := 5
-		return &val, nil
-	}, 3)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		task := uasync.NewAsyncTask(ctx, func(ctx context.Context) (*int, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, 3)
 
-	task.ExecuteAsync()
+		task.ExecuteAsync()
 
-	_, err := task.Wait()
-	require.Error(t, err)
+		_, err := task.Wait()
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestAsyncTask_TimeoutAfterCompletion(t *testing.T) {
@@ -181,6 +184,36 @@ func TestAsyncTask_ConcurrentWaits(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		<-done
 	}
+}
+
+func TestAsyncTask_ExecuteAsyncStartsEachInvocation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := make(chan chan int, 2)
+		task := uasync.NewAsyncTask(context.Background(), func(context.Context) (*int, error) {
+			finish := make(chan int)
+			calls <- finish
+			value := <-finish
+			return &value, nil
+		}, 0)
+
+		expected := 42
+		task.ExecuteAsync()
+		first := <-calls
+		first <- expected
+		result, err := task.Wait()
+		assert.NoError(t, err)
+		assert.Equal(t, &expected, result)
+
+		task.ExecuteAsync()
+		synctest.Wait()
+		require.Len(t, calls, 1)
+		second := <-calls
+		second <- 17
+		synctest.Wait()
+		result, err = task.Wait()
+		assert.NoError(t, err)
+		assert.Equal(t, &expected, result)
+	})
 }
 
 func TestAsyncTask_InfiniteRetryUntilSuccess(t *testing.T) {

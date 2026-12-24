@@ -8,9 +8,6 @@ package uasync
 import (
 	"context"
 	"fmt"
-	"sync"
-
-	"github.com/kordax/basic-utils/v4/upair"
 )
 
 // AsyncTask represents an asynchronous task that can be executed in the background.
@@ -20,73 +17,36 @@ type AsyncTask[R any] struct {
 	fn      func(ctx context.Context) (*R, error) // The function that represents the async task.
 	retries int                                   // Number of times to retry the task on failure. Value less than 0 means retry forever.
 
-	f    Future[R]              // A future object to represent the result or error of the task.
-	done *upair.Pair[*R, error] // A pair containing the result and error of the task.
-	mtx  sync.RWMutex           // A mutex for thread-safe operations on the struct.
-
+	f   *FutureImpl[R]
 	ctx context.Context
 }
 
 // NewAsyncTask creates a new instance of AsyncTask.
 func NewAsyncTask[R any](ctx context.Context, fn func(ctx context.Context) (*R, error), retries int) *AsyncTask[R] {
-	return &AsyncTask[R]{ctx: ctx, fn: fn, retries: retries, f: NewFuture[R](ctx)}
+	future := NewFuture[R](ctx)
+	return &AsyncTask[R]{ctx: future.ctx, fn: fn, retries: retries, f: future}
 }
 
-// ExecuteAsync initiates the execution of the task in a separate goroutine.
+// ExecuteAsync starts a new execution of the task in a separate goroutine.
 // If the task fails, it will be retried up to the specified number of times.
-// Once the task completes or fails after all retries, the result or error is stored internally.
+// All executions share a single result.
 func (t *AsyncTask[R]) ExecuteAsync() {
-	go func() {
-		r, err := tryTask(t.ctx, t.fn, 0, t.retries)
-		if err != nil {
-			if t.f.Fail(err) {
-				t.setDone(nil, err)
-			}
-			return
-		}
+	go t.execute(t.ctx)
+}
 
-		if t.f.Complete(r) {
-			t.setDone(r, nil)
-		}
-	}()
+func (t *AsyncTask[R]) execute(ctx context.Context) {
+	r, err := tryTask(ctx, t.fn, 0, t.retries)
+	if err != nil {
+		t.f.Fail(err)
+		return
+	}
+	t.f.Complete(r)
 }
 
 // Wait allows the caller to wait for the task to complete or fail.
 // If the task has already completed or failed, it returns the result or error immediately.
 func (t *AsyncTask[R]) Wait() (*R, error) {
-	t.mtx.RLock()
-	if t.done != nil { // Check if the task is already done.
-		t.mtx.RUnlock()
-		return t.done.Left, t.done.Right
-	}
-	t.mtx.RUnlock()
-
-	r, err := t.f.Wait()
-	t.mtx.Lock()
-	defer t.mtx.Unlock()
-	if t.done == nil { // Check if t.done is still nil to avoid overwriting by other calls to Wait()
-		done := upair.Of(r, err)
-		t.done = &done
-	}
-
-	return r, err
-}
-
-func (t *AsyncTask[R]) setDone(r *R, err error) {
-	t.mtx.Lock()
-	defer t.mtx.Unlock()
-	if t.done == nil {
-		done := upair.Of(r, err)
-		t.done = &done
-	}
-}
-
-// Cancel attempts to cancel the execution of the task.
-// It invokes the provided cancellation function and marks the task as canceled.
-func (t *AsyncTask[R]) cancel() {
-	if t.f.Cancel() {
-		t.setDone(nil, context.Canceled)
-	}
+	return t.f.Wait()
 }
 
 // tryTask tries to execute a task function up to a maximum number of times.
