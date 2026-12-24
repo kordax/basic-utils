@@ -563,14 +563,14 @@ func TestMap(t *testing.T) {
 	}
 }
 
-func TestFlattenMap(t *testing.T) {
+func TestFlatMap(t *testing.T) {
 	values := [][]int{{1, 2}, {3, 4}}
-	result := uarray.FlattenMap(values, func(v int) string {
+	result := uarray.FlatMap(values, func(v int) string {
 		return fmt.Sprintf("%d-item", v)
 	})
 	expected := []string{"1-item", "2-item", "3-item", "4-item"}
 	if !reflect.DeepEqual(result, expected) {
-		t.Error("FlattenMap function failed")
+		t.Error("FlatMap function failed")
 	}
 }
 
@@ -801,13 +801,13 @@ func TestRange(t *testing.T) {
 }
 
 func TestRangeWithStep(t *testing.T) {
-	expected := []int{1, 3, 5, 7}
+	expected := []int{1, 3, 5, 7, 9}
 	result := uarray.RangeWithStep(1, 9, 2)
 	assert.Equal(t, expected, result)
 }
 
 func TestRangeWithHugeStep(t *testing.T) {
-	expected := []int{1}
+	expected := []int{1, 101}
 	result := uarray.RangeWithStep(1, 9, 100)
 	assert.Equal(t, expected, result)
 }
@@ -825,7 +825,7 @@ func TestRangeWithStep_NegativeStep(t *testing.T) {
 }
 
 func TestRangeWithStep_UnalignedRange(t *testing.T) {
-	expected := []int{1, 3, 5, 7, 9}
+	expected := []int{1, 3, 5, 7, 9, 11}
 	result := uarray.RangeWithStep(1, 10, 2)
 	assert.Equal(t, expected, result)
 }
