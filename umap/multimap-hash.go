@@ -21,7 +21,7 @@ import (
 // collection of items (including duplicates) for each key. It is optimized for
 // scenarios where quick lookup, insertion, and deletion of items are required.
 //
-// !IMPORTANT: This map is not safe for concurrent operations. Use ConcurrentMultiMap for concurrent operations.
+// Callers must synchronize concurrent access.
 // This map does not preserve the order of insertion and allows storing multiple
 // identical items under the same key.
 type HashMultiMap[K comparable, V any] struct {
@@ -65,9 +65,9 @@ func (m *HashMultiMap[K, V]) Remove(key K, predicate func(v V) bool) int {
 
 		kept = append(kept, value)
 	}
-	var zero V
-	for i := len(kept); i < len(values); i++ {
-		values[i] = zero
+	clear(values[len(kept):])
+	if len(kept) == 0 && kept != nil {
+		kept = []V{}
 	}
 	m.store[key] = kept
 

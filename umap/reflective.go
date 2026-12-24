@@ -61,8 +61,8 @@ func (m *ReflectiveMultiMap[K, V]) Set(key K, values ...V) int {
 // Append adds values to an existing key. It returns the number of duplicates
 // encountered (counted against already stored values under that key).
 func (m *ReflectiveMultiMap[K, V]) Append(key K, values ...V) int {
-	hashMap, exists := m.store[key]
-	if !exists {
+	hashMap := m.store[key]
+	if hashMap == nil {
 		hashMap = make(map[V][]V, len(values))
 		m.store[key] = hashMap
 	}
@@ -87,6 +87,8 @@ func (m *ReflectiveMultiMap[K, V]) Remove(key K, predicate func(v V) bool) int {
 	}
 
 	removalCount := 0
+	var keptNonReflexive map[V][]V
+	var rebuild bool
 	for hashKey, values := range hashMap {
 		newValues := values[:0]
 		for _, v := range values {
@@ -96,15 +98,29 @@ func (m *ReflectiveMultiMap[K, V]) Remove(key K, predicate func(v V) bool) int {
 				newValues = append(newValues, v)
 			}
 		}
-		var zero V
-		for i := len(newValues); i < len(values); i++ {
-			values[i] = zero
-		}
-		if len(newValues) == 0 {
+		clear(values[len(newValues):])
+		switch {
+		case hashKey != hashKey:
+			// Updating or deleting a NaN key cannot find its current bucket.
+			if len(newValues) == 0 {
+				rebuild = true
+			} else {
+				if keptNonReflexive == nil {
+					keptNonReflexive = make(map[V][]V)
+				}
+				keptNonReflexive[hashKey] = newValues
+			}
+		case len(newValues) == 0:
 			delete(hashMap, hashKey)
-		} else {
+		default:
 			hashMap[hashKey] = newValues
 		}
+	}
+
+	if rebuild {
+		m.store[key] = addReflexiveEntries(keptNonReflexive, hashMap)
+	} else if len(hashMap) == 0 {
+		m.store[key] = nil
 	}
 
 	return removalCount

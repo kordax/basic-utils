@@ -29,7 +29,7 @@ var dummy void
 // it organizes these items by their hash codes to speed up checks for duplicates,
 // insertion, and deletion.
 //
-// !IMPORTANT: This map is not safe for concurrent operations. Use ConcurrentMultiMap for concurrent operations.
+// Callers must synchronize concurrent access.
 // This map does not preserve the order of insertion and cannot store multiple
 // identical items under the same key. It is optimized for scenarios where quick
 // lookup, insertion, and deletion of items are required, and where each item can be
@@ -73,8 +73,8 @@ func (m *UniqueMultiMap[K, V]) Set(key K, values ...V) int {
 }
 
 func (m *UniqueMultiMap[K, V]) Append(key K, values ...V) int {
-	hashMap, exists := m.store[key]
-	if !exists {
+	hashMap := m.store[key]
+	if hashMap == nil {
 		hashMap = make(map[V]void)
 		m.store[key] = hashMap
 	}
@@ -97,11 +97,29 @@ func (m *UniqueMultiMap[K, V]) Remove(key K, predicate func(v V) bool) int {
 	}
 
 	removalCount := 0
+	var keptNonReflexive map[V]void
+	var rebuild bool
 	for value := range hashMap {
 		if predicate(value) {
-			delete(hashMap, value)
+			if value == value {
+				delete(hashMap, value)
+			} else {
+				// Go map deletion cannot find keys such as NaN.
+				rebuild = true
+			}
 			removalCount++
+		} else if value != value {
+			if keptNonReflexive == nil {
+				keptNonReflexive = make(map[V]void)
+			}
+			keptNonReflexive[value] = dummy
 		}
+	}
+
+	if rebuild {
+		m.store[key] = addReflexiveEntries(keptNonReflexive, hashMap)
+	} else if len(hashMap) == 0 {
+		m.store[key] = nil
 	}
 
 	return removalCount

@@ -28,6 +28,7 @@ type MultiMap[K, V any] interface {
 	// Remove deletes values that match the predicate from the key's associated values.
 	// Returns the number of deletions made, accounting for each instance of a value that matches the predicate.
 	// Each matching value is checked and removed individually, including each duplicate.
+	// Use Clear to remove the key itself.
 	Remove(key K, predicate func(v V) bool) int
 
 	// Clear removes all values associated with the key.
@@ -37,4 +38,18 @@ type MultiMap[K, V any] interface {
 
 	// Iterator returns an iterator over all items
 	Iterator() iter.Seq2[K, []V]
+}
+
+// addReflexiveEntries copies the remaining ordinary keys into a bucket that
+// already holds the non-reflexive keys to keep.
+func addReflexiveEntries[K comparable, V any](kept, bucket map[K]V) map[K]V {
+	for key, value := range bucket {
+		if key == key {
+			if kept == nil {
+				kept = make(map[K]V)
+			}
+			kept[key] = value
+		}
+	}
+	return kept
 }
