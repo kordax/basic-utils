@@ -7,8 +7,7 @@ programming tasks. Each module addresses a particular set of functions or data s
 
 ## Minimum Go Version Requirement
 
-To use or contribute to this project, you need to have at least Go 1.27 installed.
-This is due to the usage of features and packages introduced in this version.
+Basic Utils requires Go 1.27.5 or later.
 
 ## Modules
 

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgraph-io/ristretto/v2"
 	"github.com/kordax/basic-utils/v4/ucache"
 	"github.com/kordax/basic-utils/v4/uopt"
-	"github.com/dgraph-io/ristretto/v2"
 )
 
 const numItems = 10000
